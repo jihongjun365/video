@@ -1,0 +1,15 @@
+# 防止宿主机上的密钥、模型、缓存和数据库文件被复制进镜像
+.env
+.env.*
+!.env.example
+keys/
+models/
+storage/
+__pycache__/
+*.pyc
+.venv/
+venv/
+tests/
+.metadata/
+.versions/
+Dockerfile

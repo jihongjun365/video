@@ -1,0 +1,13 @@
+# 防止宿主机上的依赖、构建缓存和本地环境变量污染镜像构建
+node_modules
+.next
+out
+*.tsbuildinfo
+next-env.d.ts
+.env
+.env.local
+.env.*.local
+!.env.example
+.metadata
+.versions
+Dockerfile
