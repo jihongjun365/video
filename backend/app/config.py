@@ -30,8 +30,11 @@ def validate_production_config() -> None:
     errors = []
 
     secret = os.environ.get("APP_SECRET_KEY", INSECURE_DEFAULT_SECRET)
-    if secret == INSECURE_DEFAULT_SECRET:
-        errors.append("APP_SECRET_KEY 仍然是不安全的默认值，生产环境必须设置一个随机密钥")
+    placeholder_markers = ("change-me", "changeme", "your-", "example", "replace-me")
+    if secret == INSECURE_DEFAULT_SECRET or any(m in secret.lower() for m in placeholder_markers) or len(secret) < 32:
+        errors.append(
+            "APP_SECRET_KEY 仍是占位符或过短，生产环境必须用 secrets.token_hex(32) 生成至少 32 位真实随机密钥"
+        )
 
     if not os.environ.get("ADMIN_EMAILS"):
         errors.append("ADMIN_EMAILS 未配置，管理后台将对所有人不可访问（这可能是你想要的，但请确认）")

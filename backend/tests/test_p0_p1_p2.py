@@ -328,6 +328,28 @@ class MigrationAndErrorFormatTests(unittest.TestCase):
             self.assertEqual(resp.json()["detail"], "服务器内部错误，请查看后端日志")
         shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_production_rejects_placeholder_secret(self):
+        """生产环境必须拒绝 .env.example 里的 change-me-... 占位符，而不是只比对默认值"""
+        from app import config
+        base = {
+            "APP_SECRET_KEY": "a" * 64,
+            "ADMIN_EMAILS": "admin@example.com",
+            "CORS_ALLOWED_ORIGINS": "https://example.com",
+            "CONTENT_MODERATION_API_URL": "https://mod.example.com/check",
+            "CONTENT_MODERATION_API_KEY": "k",
+        }
+        with patch.dict(os.environ, base, clear=False), patch.object(config, "IS_PRODUCTION", True):
+            with patch.object(sys, "exit") as exit_mock:
+                config.validate_production_config()
+                exit_mock.assert_not_called()
+
+        for bad in ("change-me-to-a-random-secret-in-production", "short", config.INSECURE_DEFAULT_SECRET):
+            with patch.dict(os.environ, {**base, "APP_SECRET_KEY": bad}, clear=False), \
+                 patch.object(config, "IS_PRODUCTION", True), \
+                 patch.object(sys, "exit") as exit_mock:
+                config.validate_production_config()
+                exit_mock.assert_called_once_with(1)
+
 
 if __name__ == "__main__":
     unittest.main()

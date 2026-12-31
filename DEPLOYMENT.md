@@ -5,7 +5,7 @@
 
 ## ✅ 代码已经处理好的部分
 
-- [x] `APP_ENV=production` 时强制校验：密钥不能是默认值、CORS不能是`*`、要求配置管理员邮箱、**必须配置专业内容安全审核网关**
+- [x] `APP_ENV=production` 时强制校验：密钥不能是默认值/占位符（如 `change-me-...`）且长度 >=32 位、CORS不能是`*`、要求配置管理员邮箱、**必须配置专业内容安全审核网关**
 - [x] 全部风格导出含「AI生成」显式标识 + MP4 文件元数据隐式标识；生产环境审核服务不可用时直接拒绝请求（fail-closed），不静默放行
 - [x] `mock_pay` 接口在生产环境下运行时直接403拒绝，不是"记得删"而是"删不掉也调不通"
 - [x] 支付宝沙盒对接代码就绪，切到生产只需换真实APPID/密钥，不用改代码
@@ -32,6 +32,7 @@
 - [ ] 配置国内商业 TTS（`TTS_API_URL`/`TTS_API_KEY`/`TTS_MODEL`）并确认音色商用授权；未配置时会回退 edge-tts（境外依赖）
 
 ### 基础设施
+- [ ] 在服务器上运行 `python3 -c "import secrets; print(secrets.token_hex(32))"` 生成真实随机密钥填入 `backend/.env` 的 `APP_SECRET_KEY`（不要用 `backend/.env.example` 里的 `change-me-...` 占位符）；同时把 `ADMIN_EMAILS` 改成真实管理员邮箱、`CORS_ALLOWED_ORIGINS` 改成真实前端域名
 - [ ] 把SQLite换成生产级数据库（PostgreSQL/MySQL），当前并发能力有限
 - [ ] 把本地存储换成对象存储(OSS/S3)+CDN，视频文件不能一直放在服务器本地磁盘
 - [ ] 配置真实域名+HTTPS证书（支付宝回调地址`ALIPAY_NOTIFY_URL`必须是HTTPS）
