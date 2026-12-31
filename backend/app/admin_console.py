@@ -810,10 +810,14 @@ def quota_page(request: Request, saved: str = Query(""), email: str = Query(""))
 
 
 def _package_options() -> list[tuple[str, str]]:
+    """可配额的套餐列表（与支付模块共用同一份定义，避免两处写死）"""
     try:
-        from .payment import PACKAGES
+        from .payment import CREDIT_PACKAGES
 
-        return [(p.package_id, f"{p.name}（{p.credits} 次 / ¥{p.amount_cents / 100:.0f}）") for p in PACKAGES]
+        return [
+            (pkg_id, f"{pkg.get('name', pkg_id)}（{pkg.get('credits', 0)} 次 / ¥{pkg.get('amount_cents', 0) / 100:.0f}）")
+            for pkg_id, pkg in CREDIT_PACKAGES.items()
+        ]
     except Exception:
         return []
 

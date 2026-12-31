@@ -313,6 +313,7 @@ class QuotaRuleTests(unittest.TestCase):
         page = client.get("/admin/quota")
         self.assertEqual(page.status_code, 200)
         self.assertIn("按套餐配额", page.text)
+        self.assertIn("pkg_pro", page.text)       # 套餐列表来自 payment.CREDIT_PACKAGES
         resp = client.post("/admin/quota/default", data={"limit": "12"}, follow_redirects=False)
         self.assertEqual(resp.status_code, 303)
         self.assertEqual(quota_rules.get_rules()["default"], 12)
