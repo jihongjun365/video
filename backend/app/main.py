@@ -35,7 +35,7 @@ from . import (
     batch_factory,
 )
 from .styles import list_styles, get_style
-from . import admin_console
+from . import admin_console, credit_rules
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -326,7 +326,12 @@ def get_admin_stats(current_user: dict = Depends(require_admin)):
 
 @app.get("/api/styles")
 def get_styles():
-    return {"styles": list_styles()}
+    """风格列表附带积分单价，前端可在按钮上直接显示「本次消耗 X 积分」"""
+    styles = list_styles()
+    rules = credit_rules.get_rules()
+    for item in styles:
+        item["credits"] = credit_rules.cost_for(item["style_id"], None)
+    return {"styles": styles, "credit_rules": {"default": rules["default"]}}
 
 
 def _validate_style_mode_template(style_id: str, mode_id: str | None, template_id: str | None) -> None:
@@ -414,6 +419,7 @@ def get_system_status():
         "ai_provider_code": ai_disclosure.get_provider_code(),
         "max_concurrent_renders": config.get_max_concurrent_renders(),
         "max_queued_tasks": config.get_max_queued_tasks(),
+        "credit_rules": credit_rules.get_rules(),
     }
 
 
@@ -443,16 +449,23 @@ async def generate(
 
     await _moderate_or_raise(req.text)
 
-    if not db.deduct_credit(current_user["id"]):
-        raise HTTPException(status_code=402, detail="生成额度已用完，请充值后再试")
+    # 积分单价由运营在管理端配置（模式 > 风格 > 默认），见 credit_rules.py
+    cost = credit_rules.cost_for(style_id, mode_id)
+    if not db.deduct_credit(current_user["id"], cost):
+        raise HTTPException(
+            status_code=402,
+            detail=f"生成额度不足：该风格每条需要 {cost} 积分，请充值后再试",
+        )
 
     task_id = pipeline.create_task()
-    db.record_generation_task(task_id, current_user["id"], req.text, style_id, mode_id, req.template_id)
+    db.record_generation_task(
+        task_id, current_user["id"], req.text, style_id, mode_id, req.template_id, credits_used=cost
+    )
     background_tasks.add_task(
         pipeline.run_pipeline, task_id, req.text, style_id, req.voice, current_user["id"],
-        req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id,
+        req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id, cost,
     )
-    return GenerateResponse(task_id=task_id, credits_used=1)
+    return GenerateResponse(task_id=task_id, credits_used=cost)
 
 
 @app.post("/api/generate/batch", response_model=BatchGenerateResponse)
@@ -489,23 +502,30 @@ async def generate_batch(
         return BatchGenerateResponse(task_ids=[], credits_used=0, rejected=rejected)
 
     count = len(accepted)
-    if not db.deduct_credit(current_user["id"], count):
-        raise HTTPException(status_code=402, detail=f"额度不足：本次需要 {count} 次，当前余额不够")
+    unit_cost = credit_rules.cost_for(style_id, mode_id)
+    total_cost = unit_cost * count
+    if not db.deduct_credit(current_user["id"], total_cost):
+        raise HTTPException(
+            status_code=402,
+            detail=f"额度不足：该风格每条 {unit_cost} 积分，本次 {count} 条共需 {total_cost} 积分，当前余额不够",
+        )
 
     task_ids: list[str] = []
     try:
         for idx, value in accepted:
             task_id = pipeline.create_task()
-            db.record_generation_task(task_id, current_user["id"], value, style_id, mode_id, req.template_id, credits_used=1)
+            db.record_generation_task(
+                task_id, current_user["id"], value, style_id, mode_id, req.template_id, credits_used=unit_cost
+            )
             task_ids.append(task_id)
             background_tasks.add_task(
                 pipeline.run_pipeline, task_id, value, style_id, req.voice, current_user["id"],
-                req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id,
+                req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id, unit_cost,
             )
     except Exception:
-        db.refund_credit(current_user["id"], count)
+        db.refund_credit(current_user["id"], total_cost)
         raise
-    return BatchGenerateResponse(task_ids=task_ids, credits_used=count, rejected=rejected)
+    return BatchGenerateResponse(task_ids=task_ids, credits_used=total_cost, rejected=rejected)
 
 
 @app.get("/api/tasks/{task_id}", response_model=TaskStatus)

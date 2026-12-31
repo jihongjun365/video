@@ -103,6 +103,13 @@ def init_db() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS admin_actions (
                 id TEXT PRIMARY KEY,
                 admin_email TEXT NOT NULL,
@@ -423,6 +430,44 @@ def admin_channel_stats(days: int = 30) -> dict:
         "by_provider": [dict(r) for r in by_provider],
         "by_package": [dict(r) for r in by_package],
     }
+
+
+# ---------------- 应用设置（积分规则等运行期可改的配置） ----------------
+
+def get_settings(prefix: str = "") -> dict[str, str]:
+    with get_conn() as conn:
+        if prefix:
+            rows = conn.execute(
+                "SELECT key, value FROM app_settings WHERE key LIKE ?", (f"{prefix}%",)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+def set_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, str(value), time.time()),
+        )
+
+
+def delete_setting(key: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+
+def admin_set_credits(user_id: str, credits: int) -> dict | None:
+    """直接把余额设置为指定值（区别于 admin_adjust_credits 的相对增减）"""
+    credits = max(0, int(credits))
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute("UPDATE users SET credits = ? WHERE id = ?", (credits, user_id))
+    return get_user_by_id(user_id)
 
 
 def admin_stats() -> dict:

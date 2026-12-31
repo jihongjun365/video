@@ -24,7 +24,8 @@ import time
 from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import auth, content_moderation, db, tts
+from . import auth, content_moderation, credit_rules, db, tts, creation_modes
+from .styles import list_styles
 
 admin_app = FastAPI(title="运营管理端", docs_url=None, redoc_url=None, openapi_url=None)
 COOKIE_NAME = "admin_session"
@@ -162,7 +163,8 @@ def _page(title: str, body: str, admin: dict | None = None, active: str = "") ->
     nav = ""
     if admin:
         items = [("", "概览"), ("users", "用户"), ("orders", "订单"), ("tasks", "任务"),
-                 ("channels", "渠道"), ("redeem", "兑换码"), ("system", "系统状态")]
+                 ("channels", "渠道"), ("redeem", "兑换码"), ("credits", "积分规则"),
+                 ("system", "系统状态")]
         links = "".join(
             f'<a href="/admin/{path}" class="{"on" if active == path else ""}">{label}</a>'
             for path, label in items
@@ -335,7 +337,10 @@ def users_page(request: Request, q: str = Query(""), page: int = Query(1, ge=1))
             f"<td class='actions'>"
             f"<form method='post' action='/admin/users/{e(u['id'])}/credits'>"
             f"<input type='number' name='delta' value='10' step='1'>"
-            f"<button class='primary small' type='submit'>调整额度</button></form>"
+            f"<button class='primary small' type='submit'>增减</button></form>"
+            f"<form method='post' action='/admin/users/{e(u['id'])}/credits/set'>"
+            f"<input type='number' name='credits' value='{e(u['credits'])}' min='0' step='1' style='width:80px'>"
+            f"<button class='ghost small' type='submit'>设为</button></form>"
             f"<form method='post' action='/admin/users/{e(u['id'])}/{act}' "
             f"onsubmit='return confirm(\"{confirm}\")'>"
             f"<button class='{btn_class} small' type='submit'>{label}</button></form>"
@@ -583,7 +588,145 @@ def system_page(request: Request):
     return _page("系统状态", body, admin, "system")
 
 
+# ================= 积分规则 =================
+
+@admin_app.get("/credits", response_class=HTMLResponse)
+def credits_page(request: Request, saved: str = Query("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+
+    rules = credit_rules.get_rules()
+    styles = list_styles()
+    try:
+        modes = creation_modes.list_modes()
+    except Exception:  # 注册表异常不该拖垮整个页面
+        modes = []
+
+    style_rows = "".join(
+        f"<tr><td>{e(st['name'])}</td><td class='mono'>{e(st['style_id'])}</td>"
+        f"<td>{e(credit_rules.cost_for(st['style_id'], None))}</td>"
+        f"<td><form class='inline' method='post' action='/admin/credits/style'>"
+        f"<input type='hidden' name='style_id' value='{e(st['style_id'])}'>"
+        f"<input type='number' name='cost' min='0' max='1000' "
+        f"value='{e(rules['by_style'].get(st['style_id'], rules['default']))}'>"
+        f"<button class='primary small' type='submit'>保存</button></form>"
+        f"{'<form method=post action=/admin/credits/style/clear><input type=hidden name=style_id value=' + e(st['style_id']) + '><button class=ghost small type=submit>恢复默认</button></form>' if st['style_id'] in rules['by_style'] else ''}"
+        f"</td></tr>"
+        for st in styles
+    )
+    mode_rows = "".join(
+        f"<tr><td>{e(m.get('name') or m.get('mode_id'))}</td><td class='mono'>{e(m.get('mode_id'))}</td>"
+        f"<td>{e(credit_rules.cost_for(None, m.get('mode_id')))}</td>"
+        f"<td><form class='inline' method='post' action='/admin/credits/mode'>"
+        f"<input type='hidden' name='mode_id' value='{e(m.get('mode_id'))}'>"
+        f"<input type='number' name='cost' min='0' max='1000' "
+        f"value='{e(rules['by_mode'].get(m.get('mode_id'), rules['default']))}'>"
+        f"<button class='primary small' type='submit'>保存</button></form>"
+        f"{'<form method=post action=/admin/credits/mode/clear><input type=hidden name=mode_id value=' + e(m.get('mode_id')) + '><button class=ghost small type=submit>恢复默认</button></form>' if m.get('mode_id') in rules['by_mode'] else ''}"
+        f"</td></tr>"
+        for m in modes
+    ) or "<tr><td colspan='4' class='note'>没有可配置的创作模式</td></tr>"
+
+    saved_note = '<div class="ok">已保存，立即生效（无需重启服务）</div>' if saved else ""
+    body = f"""
+<h1>积分规则</h1>
+<div class="sub">决定每条视频扣多少积分：<b>创作模式单价 &gt; 风格单价 &gt; 全局默认</b></div>
+{saved_note}
+
+<div class="card" style="margin-bottom:18px">
+<form class="inline" method="post" action="/admin/credits/default">
+<span class="note" style="margin-right:6px">全局默认单价（积分/条）</span>
+<input type="number" name="cost" min="0" max="1000" value="{e(rules['default'])}">
+<button class="primary" type="submit">保存默认价</button></form>
+<div class="note" style="margin-top:10px">填 0 表示该风格/模式免费；批量生成按「条数 × 单价」一次性扣减；规则存在 app_settings 表。</div>
+</div>
+
+<h2>按风格定价</h2>
+<table><thead><tr><th>风格</th><th>style_id</th><th>当前单价</th><th>修改</th></tr></thead>
+<tbody>{style_rows}</tbody></table>
+
+<h2>按创作模式定价</h2>
+<table><thead><tr><th>模式</th><th>mode_id</th><th>当前单价</th><th>修改</th></tr></thead>
+<tbody>{mode_rows}</tbody></table>
+
+<h2>生效示例</h2>
+<div class="card note">
+用户当前余额 10 积分，选择「{e(styles[0]['name'] if styles else '卡片口播风')}」生成 1 条 →
+扣 {e(credit_rules.cost_for(styles[0]['style_id'] if styles else 'card_host', None))} 积分；
+批量提交 10 条则扣 {e(credit_rules.cost_for(styles[0]['style_id'] if styles else 'card_host', None) * 10)} 积分。
+积分不足时接口返回 402 并说明需要多少。
+</div>
+"""
+    return _page("积分规则", body, admin, "credits")
+
+
+@admin_app.post("/credits/default")
+def save_default_cost(request: Request, cost: int = Form(1)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    value = credit_rules.set_default(cost)
+    _audit(admin, "set_credit_default", "credit.default", str(value))
+    return _redirect("/admin/credits?saved=1")
+
+
+@admin_app.post("/credits/style")
+def save_style_cost(request: Request, style_id: str = Form(""), cost: int = Form(1)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    value = credit_rules.set_style_cost(style_id, cost)
+    _audit(admin, "set_credit_style", style_id, str(value))
+    return _redirect("/admin/credits?saved=1")
+
+
+@admin_app.post("/credits/style/clear")
+def clear_style_cost(request: Request, style_id: str = Form("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    credit_rules.clear_style_cost(style_id)
+    _audit(admin, "clear_credit_style", style_id)
+    return _redirect("/admin/credits?saved=1")
+
+
+@admin_app.post("/credits/mode")
+def save_mode_cost(request: Request, mode_id: str = Form(""), cost: int = Form(1)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    value = credit_rules.set_mode_cost(mode_id, cost)
+    _audit(admin, "set_credit_mode", mode_id, str(value))
+    return _redirect("/admin/credits?saved=1")
+
+
+@admin_app.post("/credits/mode/clear")
+def clear_mode_cost(request: Request, mode_id: str = Form("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    credit_rules.clear_mode_cost(mode_id)
+    _audit(admin, "clear_credit_mode", mode_id)
+    return _redirect("/admin/credits?saved=1")
+
+
+
 # ================= 运营操作：封禁 / 退款 / 补单 / 重跑 / 删除 =================
+
+@admin_app.post("/users/{user_id}/credits/set")
+def set_user_credits(request: Request, user_id: str, credits: int = Form(0), note: str = Form("")):
+    """把用户余额直接设置为指定值（运营发放/纠正用），区别于相对增减"""
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    before = db.get_user_by_id(user_id)
+    updated = db.admin_set_credits(user_id, max(0, int(credits)))
+    if updated:
+        _audit(admin, "set_credits", user_id,
+               f"{updated['email']} {before['credits'] if before else '?'} -> {updated['credits']} {note}".strip())
+    return _redirect("/admin/users")
+
 
 @admin_app.post("/users/{user_id}/ban")
 def ban_user(request: Request, user_id: str):

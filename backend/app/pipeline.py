@@ -35,7 +35,7 @@ async def run_pipeline(
     task_id: str, text: str, style_id: str, voice: str | None = None,
     user_id: str | None = None, portrait_id: str | None = None,
     speech_rate: float = 1.0, scene_media_ids: list[str] | None = None,
-    mode_id: str | None = None, template_id: str | None = None,
+    mode_id: str | None = None, template_id: str | None = None, credits_used: int = 1,
 ) -> None:
     """
     user_id 用于生成失败时退回额度（见 db.refund_credit）。额度在 main.py 的
@@ -73,8 +73,9 @@ async def run_pipeline(
 
     except Exception as e:
         db.update_task_state(task_id, status="failed", error=str(e))
-        if user_id:
-            db.refund_credit(user_id, 1)
+        if user_id and credits_used > 0:
+            # 退实际扣掉的积分（运营可能把单价配成 >1，退 1 会让用户白亏）
+            db.refund_credit(user_id, credits_used)
 
 
 async def _run_hyperframes_pipeline(

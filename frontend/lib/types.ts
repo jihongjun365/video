@@ -2,6 +2,7 @@ export type StyleInfo = {
   style_id: string;
   name: string;
   description: string;
+  credits?: number;
 };
 
 export type TemplateInfo = {
