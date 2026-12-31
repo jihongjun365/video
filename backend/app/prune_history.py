@@ -14,7 +14,7 @@
     python -m app.prune_history --days 7         # 只清 7 天前的失败记录
     python -m app.prune_history --days 7 --dry-run   # 只看会删多少，不真删
 
-服务启动时也会按同一策略自动跑一次（见 main.py），所以正常情况下你不需要手动执行。
+服务启动时也会按同一策略自动跑一次（见 app/main.py），所以正常情况下你不需要手动执行。
 """
 import argparse
 import sys

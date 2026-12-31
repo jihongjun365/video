@@ -8,7 +8,10 @@
 ```
 backend/
   app/
-    main.py            FastAPI 入口，3个核心接口
+    main.py            FastAPI 入口：只做装配（中间件/异常处理/静态挂载/注册路由）
+    deps.py            登录态与管理员依赖（get_current_user / require_admin）
+    routers/           按产品域拆分的路由：auth_routes / media / talking_head_routes /
+                       catalog / billing / generation / system（拆法见仓库根 README）
     pipeline.py         任务编排：文案->分镜->TTS->渲染->导出->质检
     script_builder.py   文案拆分场景 + 字幕时间戳估算（MVP简化方案，见文件内注释）
     styles.py            风格注册表（StylePack），新增风格只需改这个文件

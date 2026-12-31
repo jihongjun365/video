@@ -364,6 +364,36 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 > 如实说明：队列直接用 SQLite 实现，没有引入 Redis/RQ（少一个中间件少一处故障点，单机够用）。
 > 沙盒只验证了单 worker 全链路与线程级并发领取；多容器真实压测还没做，扩到多机建议换 Redis。
 
+### 拆巨型文件：`main.py` 1143 行 → 装配 + 7 个路由模块（本轮）
+
+`backend/app/main.py` 之前是 1143 行的单文件：中间件、异常处理、静态挂载、鉴权依赖、39 条路由全挤在
+一起。改一个接口要在千行文件里上下翻，冲突率也高。本轮做了**纯机械拆分**，行为零变化：
+
+| 拆分后 | 内容 | 行数 |
+|---|---|---|
+| `app/main.py` | 只管装配：配置校验、日志、request_id 中间件、500 处理器、CORS、`/storage` 签名挂载、安全头、`admin_console.mount`、注册路由 | 1143 → 180 |
+| `app/deps.py` | `get_current_user` / `require_admin` / `ADMIN_EMAILS`（routers 与 main 都从这里取，避免循环依赖） | 47 |
+| `app/routers/auth_routes.py` | 注册 / 登录 / 当前用户 | 108 |
+| `app/routers/media.py` | 人像与场景素材上传、分享链接内容提取 | 164 |
+| `app/routers/talking_head_routes.py` | 真人口播：能力探测 / 上传 / 计划 / 成片 / 删原片 | 253 |
+| `app/routers/catalog.py` | 风格 / 模板 / 音色 / 创作模式 / 技能 / 脚本 / `/api/bootstrap` | 158 |
+| `app/routers/billing.py` | 套餐 / 订单 / 支付宝回调 / mock_pay / 兑换码 / 用量 | 175 |
+| `app/routers/generation.py` | 文案生成（单条 / 批量）、任务查询、历史、字幕下载、渲染分发与配额校验 | 380 |
+| `app/routers/system.py` | 健康检查 / 系统与队列状态 / 配音自检 / 管理端统计 | 157 |
+
+**怎么保证"零变化"**：拆分前先 dump 一份路由快照（39 条 `方法 + 路径 + 函数名`），拆完逐条比对
+——多一条少一条都会红；`tests/test_routes_split.py` 把这份快照、模块归属、相对导入健全性一起钉住。
+
+> **如实说明（这轮真实踩到的坑）**：路由函数体里原来写着 `from . import talking_head_service`，
+> 在 `main.py` 里 `.` 指 `app`，搬进 `app/routers/` 之后 `.` 变成了 `app.routers` —— 一调用就 ImportError。
+> **300 个测试全绿，没发现**，因为那些端点没有被逐个调用；是改完重启后用 curl 冒烟才暴露的。
+> 所以补了 `tests/test_routes_split.py`：除了快照，还真的把零参/低参接口逐个调一遍，
+> 并用 AST 检查 routers 包里每一条相对导入都能解析（把层级改回 `.` 会立刻变红）。
+> 同一轮还发现另一个测试卫生问题：`test_p0_p1_p2.py` 往共享的 `main.app` 上注入 `/_test_500`
+> 探针路由却没撤销，会污染后来的路由表断言，已改成 `try/finally` 里撤销。
+
+拆分后 `app/admin_console.py`（1509 行）与 `app/db.py`（1000+ 行）仍是下一批候选，按同一套「先快照再动手」的方式继续。
+
 ### 可观测性：结构化日志 + request_id（本轮）
 
 之前全靠 `print()` 和 uvicorn 默认访问日志：没有级别、没有请求关联，多进程时几路日志交错，

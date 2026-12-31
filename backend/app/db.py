@@ -601,7 +601,7 @@ def list_admin_actions(limit: int = 30) -> list[dict]:
 
 
 def set_user_banned(user_id: str, banned: bool) -> dict | None:
-    """封禁/解封账号：被封禁后登录与已签发的令牌都会被拒（见 main.get_current_user）"""
+    """封禁/解封账号：被封禁后登录与已签发的令牌都会被拒（见 deps.get_current_user）"""
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:

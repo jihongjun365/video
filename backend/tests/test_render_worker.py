@@ -171,13 +171,14 @@ class DispatchTests(unittest.TestCase):
             conn.execute("DELETE FROM task_states WHERE task_id = ?", (task_id,))
 
     def test_process_mode_enqueues_instead_of_background_task(self):
-        from app import main as app_main
+        # 分发助手随 main.py 拆分挪到 app/routers/generation.py（见第 15 轮拆分）
+        from app.routers.generation import _dispatch_render
 
         os.environ["WORKER_MODE"] = "process"
         task_id = f"w{uuid.uuid4().hex[:10]}"
         bg = mock.Mock()
         try:
-            app_main._dispatch_render(bg, _payload(task_id))
+            _dispatch_render(bg, _payload(task_id))
             bg.add_task.assert_not_called()
             item = db.claim_next_task("worker-test")
             self.assertIsNotNone(item, "process 模式下任务应进入队列可被 worker 领取")
@@ -186,14 +187,14 @@ class DispatchTests(unittest.TestCase):
             self._cleanup(task_id)
 
     def test_inline_mode_uses_background_task(self):
-        from app import main as app_main
+        from app.routers.generation import _dispatch_render
 
         os.environ.pop("WORKER_MODE", None)
         task_id = f"w{uuid.uuid4().hex[:10]}"
         db.create_task_state(task_id)
         bg = mock.Mock()
         try:
-            app_main._dispatch_render(bg, _payload(task_id))
+            _dispatch_render(bg, _payload(task_id))
             bg.add_task.assert_called_once()
             self.assertIsNone(db.get_task_state(task_id)["payload_json"],
                               "inline 模式不应写 payload，否则 worker 会把它也领走")

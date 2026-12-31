@@ -269,7 +269,7 @@ async def run_pipeline(
     mode_id: str | None = None, template_id: str | None = None, credits_used: int = 1,
 ) -> None:
     """
-    user_id 用于生成失败时退回额度（见 db.refund_credit）。额度在 main.py 的
+    user_id 用于生成失败时退回额度（见 db.refund_credit）。额度在 app/routers/generation.py 的
     /api/generate 接口里提交任务前就已经扣减，这里失败时做补偿，避免用户因为
     系统故障（比如TTS服务挂了、渲染报错）白白损失一次生成额度。
 

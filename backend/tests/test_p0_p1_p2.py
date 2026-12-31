@@ -347,13 +347,20 @@ class MigrationAndErrorFormatTests(unittest.TestCase):
                 resp.json()  # 全部必须是合法 JSON
 
             # 注入一个必然抛异常的路由，验证全局异常处理器返回 JSON 而不是纯文本
-            @main.app.get("/_test_500")
             def _boom():
                 raise RuntimeError("forced failure")
 
-            resp = client.get("/_test_500")
-            self.assertEqual(resp.status_code, 500)
-            self.assertEqual(resp.json()["detail"], "服务器内部错误，请查看后端日志")
+            main.app.add_api_route("/_test_500", _boom)
+            try:
+                resp = client.get("/_test_500")
+                self.assertEqual(resp.status_code, 500)
+                self.assertEqual(resp.json()["detail"], "服务器内部错误，请查看后端日志")
+            finally:
+                # 必须撤销注入：main.app 是模块级单例，留着会污染后面的路由表断言
+                # （tests/test_routes_split.py 按 39 条路由对快照）
+                main.app.router.routes[:] = [
+                    r for r in main.app.router.routes if getattr(r, "path", None) != "/_test_500"
+                ]
         shutil.rmtree(tmp, ignore_errors=True)
 
     def test_production_rejects_placeholder_secret(self):
