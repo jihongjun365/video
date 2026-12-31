@@ -21,12 +21,20 @@ if BACKEND_DIR not in sys.path:
 
 from app import hyperframes_renderer, renderer, script_builder, styles, text_layout  # noqa: E402
 
-# 优先用仓库自带的中文字体：测试环境往往没有系统级 CJK 字体，
-# 而排版探针要跑的是真实中文字形路径，不能随便换西文字体糊弄过去。
-TEST_FONT = renderer.BUNDLED_FONT
-if not os.path.exists(TEST_FONT):  # 极端情况：字体文件被裁剪，退回 DejaVu 也要把探针跑起来
-    TEST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-HAS_TEST_FONT = os.path.exists(TEST_FONT)
+
+# 探针测试要的是"能跑通排版路径"，不要求字形完整：系统有中文字体就用，
+# 没有就退回 DejaVu（字形是豆腐块也没关系，这里测的是"换行符会不会漏进 Pillow"）。
+def _pick_test_font() -> str:
+    for path in [renderer._env_font_path()] + renderer.FONT_CANDIDATES + [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    ]:
+        if path and os.path.exists(path):
+            return path
+    return ""
+
+
+TEST_FONT = _pick_test_font()
+HAS_TEST_FONT = bool(TEST_FONT)
 
 # 各种可能混进用户文案的换行/控制字符
 NASTY_TEXT = "第一行\r\n第二行\n第三行\u2028第四行\u2029第五行\t缩进\x0b竖线\x00空字符"

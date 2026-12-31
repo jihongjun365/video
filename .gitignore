@@ -29,3 +29,9 @@ backend/native/tinyasr/
 backend/native/*.so
 backend/native/*.a
 backend/native/models/
+
+# 中文字体二进制：不入库（体积 10MB+），用 backend/scripts/fetch_cjk_font.py 获取，
+# 或 apt-get install fonts-noto-cjk / 设置 CJK_FONT_PATH
+backend/assets/fonts/*.ttf
+backend/assets/fonts/*.ttc
+backend/assets/fonts/*.otf

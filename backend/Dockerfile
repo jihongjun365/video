@@ -45,9 +45,10 @@ COPY . .
 
 # 字体：上面装的 fonts-noto-cjk 提供 /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc，
 # 已在 renderer.FONT_CANDIDATES 中列出，所以镜像里优先用系统字体。
-# 若裁剪镜像导致系统字体缺失，renderer 会自动回退到 COPY 进来的
-# backend/assets/fonts/NotoSansCJK-Bold.ttc（SIL OFL 1.1）。
-# 自测：docker compose exec backend python -c "from app import renderer; print(renderer._resolve_font_path())"
+# 若你的镜像裁剪掉了系统字体：设置 CJK_FONT_PATH，或进容器跑
+#   python scripts/fetch_cjk_font.py      （下载到 /app/assets/fonts，不入库）
+# 自测（应输出一个**真的能画中文**的字体路径）：
+#   docker compose exec backend python -c "from app import renderer; p=renderer._resolve_font_path(); print(p, renderer.font_renders_cjk(p))"
 
 
 EXPOSE 8000

@@ -41,13 +41,28 @@ def fade_scale(local_ms: float, enter_at_ms: float, duration: float = 300) -> tu
     return opacity, scale
 
 
+def _soft_shadow(img, box, radius, alpha=90, blur=22, offset=16):
+    """本引擎自己的柔光投影：单独一层画完再模糊，避免在米色底上出现硬边"""
+    from PIL import ImageFilter
+
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    x0, y0, x1, y1 = box
+    ImageDraw.Draw(layer).rounded_rectangle(
+        [x0, y0 + offset, x1, y1 + offset], radius=radius, fill=(0, 0, 0, alpha)
+    )
+    img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(blur)))
+
+
 def draw_headline(img, text, pos, local_ms, enter_at_ms, color=(230, 90, 60), size=40):
     opacity, scale = fade_scale(local_ms, enter_at_ms)
     if opacity <= 0:
         return
     draw = ImageDraw.Draw(img, "RGBA")
     f = _get_cn_font(int(size * scale))
-    draw.text(pos, safe_text(text), font=f, fill=color + (int(255 * opacity),))
+    alpha = int(255 * opacity)
+    # 描边用底色，米色/浅色背景上一样清晰
+    draw.text((pos[0], pos[1] + 3), safe_text(text), font=f, fill=(0, 0, 0, int(alpha * 0.10)))
+    draw.text(pos, safe_text(text), font=f, fill=color + (alpha,))
 
 
 def draw_info_card(img, label, title, pos, local_ms, enter_at_ms, card_color=(255, 255, 255)):
@@ -55,16 +70,20 @@ def draw_info_card(img, label, title, pos, local_ms, enter_at_ms, card_color=(25
     if opacity <= 0:
         return
     draw = ImageDraw.Draw(img, "RGBA")
-    w, h = int(260 * scale), int(110 * scale)
+    w, h = int(320 * scale), int(132 * scale)
     x, y = pos
     box = [x, y, x + w, y + h]
     alpha = int(255 * opacity)
-    draw.rounded_rectangle(box, radius=14, fill=card_color + (alpha,))
+    _soft_shadow(img, box, 20, alpha=int(alpha * 0.28))
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rounded_rectangle(box, radius=20, fill=card_color + (alpha,))
     if scale > 0.9:
-        f_label = _get_cn_font(15)
-        f_title = _get_cn_font(28)
-        draw.text((x + 18, y + 14), safe_text(label), font=f_label, fill=(150, 150, 150, alpha))
-        draw.text((x + 18, y + 40), safe_text(title), font=f_title, fill=(20, 20, 20, alpha))
+        f_label = _get_cn_font(17)
+        f_title = _get_cn_font(34)
+        # 左侧一条竖向高亮，代替"完全空白"的卡片
+        draw.rounded_rectangle([x + 20, y + 30, x + 24, y + h - 30], radius=2, fill=(230, 90, 60, int(alpha * 0.9)))
+        draw.text((x + 38, y + 22), safe_text(label), font=f_label, fill=(146, 140, 130, alpha))
+        draw.text((x + 38, y + 52), safe_text(title), font=f_title, fill=(24, 24, 24, alpha))
 
 
 def draw_speech_bubble(img, text, pos, local_ms, enter_at_ms):
@@ -72,32 +91,36 @@ def draw_speech_bubble(img, text, pos, local_ms, enter_at_ms):
     if opacity <= 0:
         return
     draw = ImageDraw.Draw(img, "RGBA")
-    f = _get_cn_font(24)
+    f = _get_cn_font(28)
     text = single_line(text)
     text_w = measure_width(draw, text, f)
-    w, h = int((text_w + 50) * scale), int(56 * scale)
+    w, h = int((text_w + 56) * scale), int(66 * scale)
     x, y = pos
     box = [x, y, x + w, y + h]
     alpha = int(255 * opacity)
-    draw.rounded_rectangle(box, radius=16, fill=(255, 255, 255, alpha))
+    _soft_shadow(img, box, 18, alpha=int(alpha * 0.22), blur=18, offset=12)
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rounded_rectangle(box, radius=18, fill=(255, 255, 255, alpha))
     draw.polygon([(x + 30, y + h), (x + 50, y + h), (x + 20, y + h + 14)], fill=(255, 255, 255, alpha))
     if scale > 0.9:
-        draw.text((x + 25, y + 13), safe_text(text), font=f, fill=(20, 20, 20, alpha))
+        draw.text((x + 28, y + 16), safe_text(text), font=f, fill=(24, 24, 24, alpha))
 
 
 def draw_checklist(img, items, pos, local_ms, enter_at_ms, stagger_ms=250):
     draw = ImageDraw.Draw(img, "RGBA")
     x, y = pos
-    f = _get_cn_font(26)
+    f = _get_cn_font(30)
     for i, item in enumerate(items):
         item_enter = enter_at_ms + i * stagger_ms
         opacity, _ = fade_scale(local_ms, item_enter, duration=200)
         if opacity <= 0:
             continue
         alpha = int(255 * opacity)
-        yy = y + i * 46
-        draw.rectangle([x, yy, x + 22, yy + 22], outline=(50, 50, 50, alpha), width=2)
-        draw.text((x + 34, yy - 2), safe_text(item), font=f, fill=(20, 20, 20, alpha))
+        yy = y + i * 62
+        # 已打勾的圆角方块 + 对勾，比空方框更像"已完成事项"
+        draw.rounded_rectangle([x, yy, x + 30, yy + 30], radius=9, outline=(60, 96, 80, alpha), width=2)
+        draw.line([(x + 8, yy + 16), (x + 14, yy + 22), (x + 23, yy + 9)], fill=(60, 150, 110, alpha), width=3)
+        draw.text((x + 46, yy + 1), safe_text(item), font=f, fill=(24, 24, 24, alpha))
 
 
 def draw_gauge_meter(img, value, pos, local_ms, enter_at_ms, label="参考指标"):
@@ -124,25 +147,46 @@ def draw_gauge_meter(img, value, pos, local_ms, enter_at_ms, label="参考指标
 
 
 def draw_phone_frame_portrait(img, pos, size, local_ms, enter_at_ms, badge_text="本期讲述者"):
-    """手机边框人像位：纯色块占位，不生成逼真人脸（见文件顶部说明）"""
+    """手机边框人像位：占位屏幕 + 状态条 + 底部 dock，不生成逼真人脸（见文件顶部说明）"""
     opacity, _ = fade_scale(local_ms, enter_at_ms)
     if opacity <= 0:
         return
-    draw = ImageDraw.Draw(img, "RGBA")
     x, y = pos
     w, h = size
     alpha = int(255 * opacity)
-    draw.rounded_rectangle([x, y, x + w, y + h], radius=32, outline=(60, 60, 60, alpha), width=3, fill=(250, 250, 248, alpha))
-    draw.rounded_rectangle([x + 18, y + 18, x + w - 18, y + 54], radius=14, fill=(30, 40, 35, alpha))
-    draw.ellipse([x + 28, y + 28, x + 38, y + 38], fill=(60, 220, 160, alpha))
-    draw.text((x + 46, y + 26), safe_text(badge_text), font=_get_cn_font(15), fill=(255, 255, 255, alpha))
-    portrait_box = [x + 18, y + 62, x + w - 18, y + h - 90]
-    draw.rectangle(portrait_box, fill=(205, 205, 200, alpha))
-    cx, cy = (portrait_box[0] + portrait_box[2]) // 2, (portrait_box[1] + portrait_box[3]) // 2
-    f_icon = _get_cn_font(24)
+    _soft_shadow(img, [x, y, x + w, y + h], 40, alpha=int(alpha * 0.22), blur=30, offset=18)
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=40, fill=(248, 248, 244, alpha))
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=40, outline=(70, 70, 66, alpha), width=3)
+
+    # 状态条
+    draw.rounded_rectangle([x + 16, y + 16, x + w - 16, y + 58], radius=16, fill=(28, 38, 33, alpha))
+    draw.ellipse([x + 28, y + 30, x + 40, y + 42], fill=(70, 220, 160, alpha))
+    draw.text((x + 50, y + 26), safe_text(badge_text), font=_get_cn_font(16), fill=(255, 255, 255, alpha))
+
+    # 占位屏幕：浅色渐变 + 居中说明，明确"这里是人像位"而不是假装有画面
+    screen = [x + 16, y + 66, x + w - 16, y + h - 96]
+    sh = screen[3] - screen[1]
+    for i in range(sh):
+        tt = i / max(sh - 1, 1)
+        base = (214 - int(10 * tt), 214 - int(8 * tt), 208 - int(6 * tt))
+        draw.line([(screen[0], screen[1] + i), (screen[2], screen[1] + i)], fill=base + (alpha,))
+    cx, cy = (screen[0] + screen[2]) // 2, (screen[1] + screen[3]) // 2
+    f_icon = _get_cn_font(26)
     label = "人像位"
     tw = measure_width(draw, label, f_icon)
-    draw.text((cx - tw / 2, cy - 12), safe_text(label), font=f_icon, fill=(140, 140, 135, alpha))
+    pill_w, pill_h = tw + 44, 56
+    draw.rounded_rectangle([cx - pill_w // 2, cy - pill_h // 2, cx + pill_w // 2, cy + pill_h // 2],
+                           radius=pill_h // 2, fill=(255, 255, 255, int(alpha * 0.75)))
+    draw.text((cx - tw / 2, cy - 16), safe_text(label), font=f_icon, fill=(126, 122, 116, alpha))
+
+    # 底部操作区
+    dock_y = y + h - 78
+    for i in range(3):
+        bx = x + 24 + i * ((w - 48) // 3)
+        draw.rounded_rectangle([bx, dock_y, bx + (w - 72) // 3, dock_y + 44], radius=14,
+                               fill=(232, 234, 228, alpha))
+    draw.rounded_rectangle([cx - 46, y + h - 20, cx + 46, y + h - 14], radius=3, fill=(180, 180, 174, alpha))
 
 
 def draw_caption_bar(img, cn_text, en_text, W, H, local_ms, enter_at_ms):
@@ -152,17 +196,22 @@ def draw_caption_bar(img, cn_text, en_text, W, H, local_ms, enter_at_ms):
         return
     draw = ImageDraw.Draw(img, "RGBA")
     alpha = int(255 * opacity)
-    bar_w, bar_h = int(W * 0.8), (100 if en_text else 70)
+    bar_w, bar_h = int(W * 0.86), (108 if en_text else 78)
     x = (W - bar_w) // 2
-    y = H - 150
-    draw.rounded_rectangle([x, y, x + bar_w, y + bar_h], radius=16, fill=(30, 40, 35, alpha))
-    f_cn = _get_cn_font(26)
+    y = H - 168
+    _soft_shadow(img, [x, y, x + bar_w, y + bar_h], 18, alpha=int(alpha * 0.30), blur=18, offset=10)
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rounded_rectangle([x, y, x + bar_w, y + bar_h], radius=18, fill=(28, 38, 33, alpha))
+    draw.rounded_rectangle([x + 22, y + 18, x + 26, y + bar_h - 18], radius=2, fill=(230, 90, 60, alpha))
+    f_cn = _get_cn_font(32)
     cn_text = single_line(cn_text)
     en_text = single_line(en_text) if en_text else ""
-    draw.text((x + 26, y + 14), safe_text(cn_text), font=f_cn, fill=(255, 255, 255, alpha))
+    cn_y = y + (bar_h - f_cn.size) // 2 - (14 if en_text else 2)
+    draw.text((x + 44, cn_y), safe_text(cn_text), font=f_cn, fill=(255, 255, 255, alpha))
     if en_text:
-        f_en = _get_en_font(18)
-        draw.text((x + 26, y + 56), safe_text(en_text), font=f_en, fill=(220, 220, 220, int(alpha * 0.85)))
+        f_en = _get_en_font(20)
+        draw.text((x + 44, cn_y + f_cn.size + 6), safe_text(en_text), font=f_en,
+                  fill=(214, 220, 216, int(alpha * 0.85)))
 
 
 ELEMENT_RENDERERS = {
@@ -189,8 +238,16 @@ def render_ai_disclosure_label(img: Image.Image, W: int, H: int) -> None:
 
 
 def render_hyperframes_frame(style, scene: dict, local_ms: float, W: int, H: int) -> Image.Image:
-    bg_color = tuple(style.bg_color_top)
-    frame = Image.new("RGBA", (W, H), bg_color + (255,))
+    from .renderer import _build_background  # 同一套渐变/暗角算法，两个引擎观感一致
+
+    frame = _build_background(style, W, H).convert("RGBA")
+    # 点阵底纹：给大面积留白一点质感（间距与透明度都很克制，不抢内容）
+    grid = ImageDraw.Draw(frame, "RGBA")
+    step = max(int(W / 40), 24)
+    dot = (120, 112, 96, 26)
+    for gy in range(step, H, step):
+        for gx in range(step, W, step):
+            grid.ellipse([gx, gy, gx + 2, gy + 2], fill=dot)
     for el in scene["elements"]:
         ELEMENT_RENDERERS[el["type"]](frame, el, local_ms, W, H)
     render_ai_disclosure_label(frame, W, H)

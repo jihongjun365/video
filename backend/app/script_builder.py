@@ -136,16 +136,21 @@ async def build_hyperframes_scene_script(text: str, resolution=(1920, 1080), fps
     checklist_items = [single_line(i) for i in checklist_items if single_line(i)] or [single_line(text)[:16]]
     duration_ms = max(4000, int(len(text) / CHARS_PER_SECOND * 1000) + 1500)
 
+    # 位置全部按画幅比例算，换分辨率不会错位；左栏排内容，右栏放人像，中部用仪表盘收尾，
+    # 避免出现"左边挤成一坨、中间大片空白"的观感。
+    left = int(W * 0.075)
     elements = [
-        {"type": "headline", "text": headline_text, "pos": (140, 150), "enter_at_ms": 100},
-        {"type": "info_card", "label": "核心观点", "title": info_card_title, "pos": (140, 250), "enter_at_ms": 300},
-        {"type": "speech_bubble", "text": speech_text, "pos": (140, 430), "enter_at_ms": 700},
-        {"type": "checklist", "items": checklist_items, "pos": (140, 550), "enter_at_ms": 1100},
-        {"type": "gauge_meter", "value": 0.8, "pos": (520, 700), "enter_at_ms": 1900},
+        {"type": "headline", "text": headline_text, "pos": (left, int(H * 0.13)), "enter_at_ms": 100},
+        {"type": "info_card", "label": "核心观点", "title": info_card_title,
+         "pos": (left, int(H * 0.23)), "enter_at_ms": 300},
+        {"type": "speech_bubble", "text": speech_text, "pos": (left, int(H * 0.41)), "enter_at_ms": 700},
+        {"type": "checklist", "items": checklist_items, "pos": (left, int(H * 0.53)), "enter_at_ms": 1100},
+        {"type": "gauge_meter", "value": 0.8,
+         "pos": (int(W * 0.40), int(H * 0.72)), "enter_at_ms": 1900},
         {
             "type": "phone_frame_portrait",
-            "pos": (int(W * 0.66), 100),
-            "size": (int(W * 0.25), int(H * 0.76)),
+            "pos": (int(W * 0.64), int(H * 0.09)),
+            "size": (int(W * 0.27), int(H * 0.78)),
             "enter_at_ms": 100,
         },
         {"type": "caption_bar", "cn_text": caption_text, "en_text": "", "enter_at_ms": 500},

@@ -244,8 +244,17 @@ docker compose up -d --force-recreate backend
 3. **绘制前压平**：所有 `draw.text` 的文本参数都过 `text_layout.safe_text()`（单行排版元素强制 `single_line`）。
 
 顺带修掉：图解风英文字体写死 `/usr/share/fonts/liberation-sans/...`（Debian 实际路径是 `truetype/liberation/`，
-带英文副字幕会 `OSError`）；以及没有系统 CJK 字体时直接失败的问题 —— `FONT_CANDIDATES` 末位指向仓库自带的
-`backend/assets/fonts/NotoSansCJK-Bold.ttc`（SIL OFL 1.1，约 730 KB），系统字体命中时仍然优先。
+带英文副字幕会 `OSError`）。
+
+**中文字体怎么来（三选一）**：① 生产镜像已 `apt-get install fonts-noto-cjk`；② `export CJK_FONT_PATH=/path/to/font.ttf`；
+③ `cd backend && python scripts/fetch_cjk_font.py` 下载 Noto Sans SC 到 `backend/assets/fonts/`（**不入库**，`.gitignore` 已忽略）。
+自检命令：`docker compose exec backend python -c "from app import renderer; p=renderer._resolve_font_path(); print(p, renderer.font_renders_cjk(p))"`，
+第二项必须是 `True`。
+
+> **更正（重要）**：上一轮我在这里写过"仓库自带 `NotoSansCJK-Bold.ttc` 作为兜底"。那个文件其实是只有 6,253 个
+> 拉丁/IPA 字形的字体（名称误导），能加载、能测宽、能画方块，但**画不出中文**——真实出片时中文全是 □□□。
+> 文件已删除；现在 `renderer.font_renders_cjk()` 会把"汉字与 U+E000 渲染结果相同"的字体判定为豆腐块，
+> `tests/test_font_resolution.py` 用它守住，DejaVu 这类字体再也无法冒充中文字体。
 
 **部署更新**：`git pull` 后 `docker compose up -d --build --force-recreate backend`。
 
@@ -747,3 +756,41 @@ curl -X POST http://localhost:8000/api/extract \
 **表现**：渲染期间 `/api/health`、登录、任务状态轮询都不再卡住。
 回归测试 `backend/tests/test_pipeline_nonblocking.py`（心跳推进 + 线程名双断言）。
 注意：这只是"不卡"，**没有提高吞吐** —— 单机仍然一次只跑有限条视频，真正的水平扩展需要把渲染拆成独立 worker（见评审报告 P1 待办）。
+
+## 视频风格与排版系统（本轮重构）
+
+### 改了什么
+
+| 问题 | 之前 | 现在 |
+|---|---|---|
+| 标题太长 | 压成一行、写死字号，直接冲出画面/被裁 | 逐字按像素折行 + 字号自适应（最低 62%），最多 `title_lines_max` 行，真放不下才省略号 |
+| 字幕可读性 | 裸文字贴画面 | 圆角胶囊底 + 逐词高亮，超宽自动折两行；浅色主题自动白底+描边 |
+| 卡片质感 | 纯色块 | 高斯模糊投影 + 顶部高亮短条 + 更合理的圆角/内边距 |
+| 背景 | 线性渐变、每帧重算 | 渐变 + 径向暗角 + 中心柔光，并按（风格, 分辨率）缓存，逐帧只裁切 |
+| 大字快闪 | 只有描边没有正文（黑底黑字，实际看不见） | 正文 + 投影 + 描边三层，深浅背景都锐利 |
+| 知识图解 | 元素坐标写死、中部空白 | 坐标按画幅比例、点阵底纹、手机框重做、字幕条垂直居中 |
+
+### 风格参数（`backend/app/styles.py`）
+
+新增两个可选字段（有默认值，老风格不改也能用）：
+
+- `title_lines_max`（默认 3）：标题最多折几行；
+- `accent_bar`（默认 True）：卡片顶部是否画高亮短条。
+
+### 怎么验收
+
+```bash
+# 生成 5 种风格的真实画面缩略图（需要中文字体）
+cd backend && python scripts/generate_style_previews.py
+# 输出到 frontend/public/style_previews/*.png —— 前端风格选择器直接读这些图
+```
+
+如果缩略图里中文是 □□□，说明字体没配好，按上一节"中文字体怎么来"处理；
+`python scripts/fetch_cjk_font.py` 会在下载完成后**当场**用 `font_renders_cjk()` 校验并打印结果。
+
+### 边界（如实）
+
+- 仍是 Pillow 逐帧绘制：没有矢量图形、没有复杂缓动曲线、没有滤镜/粒子，表达力上限就在这；
+  要更强的动效需要换 Remotion / Skia 渲染层，分镜数据结构与风格注册机制可复用。
+- 知识图解风的仪表盘数值、双语字幕英文，仍是演示性内容，不代表真实数据（文件顶部有说明）。
+- 人像位是占位框，不生成逼真人脸（合规要求）。
