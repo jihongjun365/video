@@ -1,0 +1,127 @@
+:root {
+  --bg: #0b0f14;
+  --card-bg: #151b23;
+  --text: #f2f2f2;
+  --muted: #9aa4af;
+  --accent: #f5c542;
+  --accent-2: #40a9ff;
+  --radius: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.page {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+  min-height: 100vh;
+}
+
+h1 {
+  font-size: 22px;
+  margin-bottom: 4px;
+}
+
+.subtitle {
+  color: var(--muted);
+  font-size: 14px;
+  margin-bottom: 24px;
+}
+
+textarea {
+  width: 100%;
+  min-height: 120px;
+  border-radius: var(--radius);
+  border: 1px solid #263140;
+  background: var(--card-bg);
+  color: var(--text);
+  padding: 14px;
+  font-size: 15px;
+  resize: vertical;
+}
+
+.style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 16px 0 24px;
+}
+
+.style-card {
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  border: 2px solid transparent;
+  padding: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.style-card.selected {
+  border-color: var(--accent);
+}
+
+.style-card h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.style-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+button.primary {
+  width: 100%;
+  padding: 14px;
+  border-radius: var(--radius);
+  border: none;
+  background: var(--accent);
+  color: #1a1a1a;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.status-box {
+  margin-top: 20px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.status-box.error {
+  color: #ff7b72;
+}
+
+video {
+  width: 100%;
+  border-radius: var(--radius);
+  margin-top: 16px;
+  background: #000;
+}
+
+.qc-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+  line-height: 1.6;
+}

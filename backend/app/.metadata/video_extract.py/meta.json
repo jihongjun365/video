@@ -1,0 +1,10 @@
+{
+  "producer_thread_id": "354ae465-91bb-41ef-8965-041d8b3b0949",
+  "documentId": "4cca550e-1489-47e9-a208-f8d481f68b89",
+  "spaceId": "personal-1e86db331c71db0e5aba6c9363dd1268d879c5992cbdb36722a1755259821d51",
+  "documentType": "ARTIFACT",
+  "syncedName": "video_extract.py",
+  "lastSyncedHash": "75aa7cf9ef275662818d455f51df1fae9bd4d08424152d78db25b622c570729f",
+  "lastSyncedAt": "2026-12-30T16:41:56.566846+00:00",
+  "projectionLastOutcome": "success"
+}

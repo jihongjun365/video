@@ -1,0 +1,94 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+type Package = { package_id: string; name: string; credits: number; amount_cents: number };
+
+export default function PackagesPanel({
+  token,
+  onCreditsUpdated,
+}: {
+  token: string;
+  onCreditsUpdated: (credits: number) => void;
+}) {
+  const [packages, setPackages] = useState<Package[]>([]);
+  const [open, setOpen] = useState(false);
+  const [paying, setPaying] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/packages")
+      .then((r) => r.json())
+      .then((data) => setPackages(data.packages || []));
+  }, []);
+
+  async function handleBuy(packageId: string) {
+    setPaying(packageId);
+    try {
+      const orderRes = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ package_id: packageId }),
+      });
+      const order = await orderRes.json();
+      if (!orderRes.ok) throw new Error(order.detail || "下单失败");
+
+      // 【仅开发/测试环境】直接调用mock_pay模拟支付成功，正式上线需要替换成真实的
+      // 支付宝/微信支付扫码流程，见 backend/app/payment.py 的说明
+      const payRes = await fetch(`/api/orders/${order.order_id}/mock_pay`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const payData = await payRes.json();
+      if (!payRes.ok) throw new Error(payData.detail || "支付失败");
+      onCreditsUpdated(payData.credits);
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setPaying(null);
+    }
+  }
+
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <a
+        href="#"
+        style={{ color: "var(--accent-2)", fontSize: 13 }}
+        onClick={(e) => {
+          e.preventDefault();
+          setOpen(!open);
+        }}
+      >
+        {open ? "收起充值" : "额度不够？去充值"}
+      </a>
+
+      {open && (
+        <div className="status-box" style={{ marginTop: 8 }}>
+          <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 10px" }}>
+            【开发测试环境】当前为模拟支付，点击直接到账，不会真实扣款。正式环境需接入真实支付渠道。
+          </p>
+          {packages.map((p) => (
+            <div
+              key={p.package_id}
+              style={{
+                display: "flex", justifyContent: "space-between", alignItems: "center",
+                padding: "10px 0", borderBottom: "1px solid #263140",
+              }}
+            >
+              <span style={{ fontSize: 13 }}>
+                {p.name} · {p.credits}次 · ¥{(p.amount_cents / 100).toFixed(2)}
+              </span>
+              <button
+                className="primary"
+                style={{ width: "auto", padding: "6px 14px", fontSize: 12 }}
+                disabled={paying === p.package_id}
+                onClick={() => handleBuy(p.package_id)}
+              >
+                {paying === p.package_id ? "处理中..." : "购买"}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

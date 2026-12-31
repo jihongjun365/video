@@ -1,0 +1,108 @@
+"""
+Pydantic 请求/响应模型
+"""
+from pydantic import BaseModel
+from typing import Optional, Literal
+
+
+class GenerateRequest(BaseModel):
+    text: str
+    style_id: str = "card_host"
+    voice: Optional[str] = None
+    speech_rate: float = 1.0  # 语速倍率：0.5~2.0，对应截图里的"1×"调节项
+    portrait_id: Optional[str] = None  # 见 /api/upload_portrait，上传人像照片后拿到的引用id
+    scene_media_ids: Optional[list[str]] = None  # 见 /api/upload_scene_media，最多10个
+
+
+class GenerateResponse(BaseModel):
+    task_id: str
+
+
+class TaskStatus(BaseModel):
+    task_id: str
+    status: Literal["pending", "running", "done", "failed"]
+    video_url: Optional[str] = None
+    error: Optional[str] = None
+    qc: Optional[dict] = None
+    is_real_tts: Optional[bool] = None
+    content_source: Optional[str] = None  # "llm" 或 "heuristic"，仅 hyperframes_explainer 风格会返回
+
+
+class ExtractRequest(BaseModel):
+    share_text: str  # 从抖音/快手/视频号APP分享出来的原始文本（含链接）
+
+
+class ExtractResponse(BaseModel):
+    platform: str
+    caption: str
+    video_url: Optional[str] = None
+    cover_url: Optional[str] = None
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    email: str
+    credits: int
+
+
+class UserInfo(BaseModel):
+    email: str
+    credits: int
+
+
+class PortraitUploadResponse(BaseModel):
+    portrait_id: str
+    matting_applied: bool  # True=真实做了RVM抠图；False=模型不可用，直接用原图（降级）
+
+
+class SceneMediaUploadResponse(BaseModel):
+    media_id: str
+    count_uploaded: int  # 本次调用一共成功保存了几张（配合截图"0/10"的上限提示）
+
+
+class CreateOrderRequest(BaseModel):
+    package_id: str
+
+
+class CreateOrderResponse(BaseModel):
+    order_id: str
+    amount_cents: int
+    credits: int
+    pay_url: Optional[str] = None  # 支付宝已配置时返回真实支付链接，未配置则为None（走mock_pay测试）
+
+
+class AdminStats(BaseModel):
+    user_count: int
+    generation_count: int
+    paid_order_count: int
+    total_revenue_cents: int
+    pending_order_count: int
+
+
+class RedeemRequest(BaseModel):
+    code: str
+
+
+class RedeemResponse(BaseModel):
+    credits_added: int
+    total_credits: int
+
+
+class ExpandSkillRequest(BaseModel):
+    skill_id: str
+    user_input: str
+
+
+class ExpandSkillResponse(BaseModel):
+    script: str
+    expanded: bool  # False=未启用AI扩写(无LLM密钥)，原样返回，前端应提示用户自行完善文案

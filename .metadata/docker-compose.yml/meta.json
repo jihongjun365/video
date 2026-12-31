@@ -1,0 +1,10 @@
+{
+  "producer_thread_id": "354ae465-91bb-41ef-8965-041d8b3b0949",
+  "documentId": "2b915c43-30df-4393-95c1-e921b2ef274f",
+  "spaceId": "personal-1e86db331c71db0e5aba6c9363dd1268d879c5992cbdb36722a1755259821d51",
+  "documentType": "ARTIFACT",
+  "syncedName": "docker-compose.yml",
+  "lastSyncedHash": "842481e8d5644474e46af15e100b778d8e581e34e93110f212432f42d5ab6b4d",
+  "lastSyncedAt": "2026-12-30T23:10:24.603384+00:00",
+  "projectionLastOutcome": "success"
+}

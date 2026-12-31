@@ -1,0 +1,10 @@
+{
+  "producer_thread_id": "354ae465-91bb-41ef-8965-041d8b3b0949",
+  "documentId": "fbe6aa76-4f2c-4696-80a7-741e069204fc",
+  "spaceId": "personal-1e86db331c71db0e5aba6c9363dd1268d879c5992cbdb36722a1755259821d51",
+  "documentType": "ARTIFACT",
+  "syncedName": "Dockerfile",
+  "lastSyncedHash": "2edec365ec5af4fde9f69ff07e39703edbf44f7b046a0743dcda2284f8c50416",
+  "lastSyncedAt": "2026-12-30T23:10:24.580022+00:00",
+  "projectionLastOutcome": "success"
+}
