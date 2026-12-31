@@ -187,4 +187,5 @@ npm run dev
 - **首屏聚合**：新增 `GET /api/bootstrap`，一次请求返回全部目录 + 系统真实状态；带 token 时附带用户额度、用量与充值套餐，避免旧版多点并发失败。系统状态同时在无 token 时可用。
 - **充值与合规**：`TopUpSheet.tsx` 替代旧 `alert()` 弹窗，支付宝已配置时跳 `pay_url`，未配置时走仅开发可用的 `mock_pay`；顶部/底部合规栏如实展示「AI生成」显式+隐式标识、静态人像贴图非口型同步、审核降级告警与 TTS 真实来源。
 - **替代旧组件**：页面入口 `app/page.tsx` 已挂载 `Workspace`，`globals.css` 为新布局重写；旧 `HistoryPanel.tsx` / `PackagesPanel.tsx` 不再接入主流程，其能力由 `TaskCenter.tsx` / `TopUpSheet.tsx` 承接。
-- **验证**：`backend` 15 项 unittest 通过（含 `/api/bootstrap` 与模板默认参数解析），`frontend` `npx tsc --noEmit` 与 `npm run build` 通过。受沙盒无 FFmpeg/外部服务限制，真实视频编码与真实网关调用仍未端到端验证。
+- **同域 API 代理**：`app/api/[...path]/route.ts` 替代裸 `rewrites` 转发 `/api/*`；后端容器未启动或连接被拒时返回结构化 JSON 503（写明 backend 地址与排查命令），避免 Next 裸 rewrite 吐出纯文本 `Internal Server Error` 导致前端 `res.json()` 崩溃
+- **验证**：`backend` 16 项 unittest 通过（含 `/api/bootstrap` 与模板默认参数解析），`frontend` `npx tsc --noEmit` 与 `npm run build` 通过。受沙盒无 FFmpeg/外部服务限制，真实视频编码与真实网关调用仍未端到端验证。

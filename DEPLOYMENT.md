@@ -57,8 +57,9 @@ docker compose up -d --build
 ### 升级到最新代码后，所有 `/api/*` 都返回 500（后端容器没起来）
 
 如果前端能打开，但 `/api/system/status`、`/api/auth/register` 等**所有**接口都返回纯文本
-`Internal Server Error`，说明请求在 Next.js 反向代理处就失败了，后端容器并未正常提供服务。
-先在服务器上执行：
+`Internal Server Error` / `Unexpected token 'I', "Internal S"... is not valid JSON`，说明请求在 Next.js 反向代理处就失败了，后端容器并未正常提供服务。
+**注意**：如果看到的是 `服务器返回了非 JSON 响应（HTTP 500）：Internal Server Error`，说明你运行的还是旧版前端镜像（旧 `next.config.js` 裸 rewrite），新版的 `app/api/[...path]/route.ts` 代理在后端不可用时返回的是结构化 JSON 503 并写明具体原因，`parseApiResponse` 能直接展示。
+所以出现这种报错时，先确认前端镜像已用最新代码重建（`docker compose up -d --build --force-recreate`），再在服务器上执行：
 
 ```bash
 docker compose ps

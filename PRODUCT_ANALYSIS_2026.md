@@ -236,7 +236,7 @@
 
 | UI/流程重构 | 三步工作台（01 内容来源 / 02 文案与设置 / 03 任务与成片）；`GET /api/bootstrap` 首屏聚合；模板自动带出推荐风格与模式；复杂参数收进高级设置 | 真实支付/审核/TTS 网关端到端联调 |
 
-验证状态：`backend` 15 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过；外部服务真实调用与完整 FFmpeg 编码链路未在沙盒验证（详见各模块文档与 `ARCHITECTURE_AND_PRODUCT.md`）。
+验证状态：`backend` 16 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过；外部服务真实调用与完整 FFmpeg 编码链路未在沙盒验证（详见各模块文档与 `ARCHITECTURE_AND_PRODUCT.md`）。
 
 ---
 

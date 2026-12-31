@@ -1,12 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // 开发环境下前端直接跨域请求后端 FastAPI（默认 http://localhost:8000）
-  // 正式上线建议改成走同域反向代理，或在这里配置 rewrites 转发 /api/* 到后端地址
+  // /api/* 由 app/api/[...path]/route.ts 显式代理，上游不可用时返回结构化 JSON 503
+  // （裸 rewrite 在后端容器未启动时会吐出纯文本 Internal Server Error，前端无法解析）
   async rewrites() {
     const backendUrl = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
     return [
-      { source: "/api/:path*", destination: `${backendUrl}/api/:path*` },
       { source: "/storage/:path*", destination: `${backendUrl}/storage/:path*` },
     ];
   },
