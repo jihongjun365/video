@@ -20,7 +20,7 @@ import os
 from PIL import Image, ImageDraw, ImageFont
 
 from .ai_disclosure import DISCLOSURE_TEXT
-from .text_layout import measure_width, single_line
+from .text_layout import measure_width, safe_text, single_line
 from .renderer import get_font as _get_cn_font  # 复用 renderer.py 已解析好的中文字体路径（仅字体路径）
 
 
@@ -46,7 +46,7 @@ def draw_headline(img, text, pos, local_ms, enter_at_ms, color=(230, 90, 60), si
         return
     draw = ImageDraw.Draw(img, "RGBA")
     f = _get_cn_font(int(size * scale))
-    draw.text(pos, text, font=f, fill=color + (int(255 * opacity),))
+    draw.text(pos, safe_text(text), font=f, fill=color + (int(255 * opacity),))
 
 
 def draw_info_card(img, label, title, pos, local_ms, enter_at_ms, card_color=(255, 255, 255)):
@@ -62,8 +62,8 @@ def draw_info_card(img, label, title, pos, local_ms, enter_at_ms, card_color=(25
     if scale > 0.9:
         f_label = _get_cn_font(15)
         f_title = _get_cn_font(28)
-        draw.text((x + 18, y + 14), single_line(label), font=f_label, fill=(150, 150, 150, alpha))
-        draw.text((x + 18, y + 40), single_line(title), font=f_title, fill=(20, 20, 20, alpha))
+        draw.text((x + 18, y + 14), safe_text(label), font=f_label, fill=(150, 150, 150, alpha))
+        draw.text((x + 18, y + 40), safe_text(title), font=f_title, fill=(20, 20, 20, alpha))
 
 
 def draw_speech_bubble(img, text, pos, local_ms, enter_at_ms):
@@ -81,7 +81,7 @@ def draw_speech_bubble(img, text, pos, local_ms, enter_at_ms):
     draw.rounded_rectangle(box, radius=16, fill=(255, 255, 255, alpha))
     draw.polygon([(x + 30, y + h), (x + 50, y + h), (x + 20, y + h + 14)], fill=(255, 255, 255, alpha))
     if scale > 0.9:
-        draw.text((x + 25, y + 13), text, font=f, fill=(20, 20, 20, alpha))
+        draw.text((x + 25, y + 13), safe_text(text), font=f, fill=(20, 20, 20, alpha))
 
 
 def draw_checklist(img, items, pos, local_ms, enter_at_ms, stagger_ms=250):
@@ -96,7 +96,7 @@ def draw_checklist(img, items, pos, local_ms, enter_at_ms, stagger_ms=250):
         alpha = int(255 * opacity)
         yy = y + i * 46
         draw.rectangle([x, yy, x + 22, yy + 22], outline=(50, 50, 50, alpha), width=2)
-        draw.text((x + 34, yy - 2), single_line(item), font=f, fill=(20, 20, 20, alpha))
+        draw.text((x + 34, yy - 2), safe_text(item), font=f, fill=(20, 20, 20, alpha))
 
 
 def draw_gauge_meter(img, value, pos, local_ms, enter_at_ms, label="参考指标"):
@@ -119,7 +119,7 @@ def draw_gauge_meter(img, value, pos, local_ms, enter_at_ms, label="参考指标
     f = _get_cn_font(16)
     draw.text((cx - r - 8, cy + 8), "低", font=f, fill=(120, 120, 120, alpha))
     draw.text((cx + r - 16, cy + 8), "高", font=f, fill=(120, 120, 120, alpha))
-    draw.text((cx - 45, cy + 38), label, font=_get_cn_font(14), fill=(120, 120, 120, alpha))
+    draw.text((cx - 45, cy + 38), safe_text(label), font=_get_cn_font(14), fill=(120, 120, 120, alpha))
 
 
 def draw_phone_frame_portrait(img, pos, size, local_ms, enter_at_ms, badge_text="本期讲述者"):
@@ -134,14 +134,14 @@ def draw_phone_frame_portrait(img, pos, size, local_ms, enter_at_ms, badge_text=
     draw.rounded_rectangle([x, y, x + w, y + h], radius=32, outline=(60, 60, 60, alpha), width=3, fill=(250, 250, 248, alpha))
     draw.rounded_rectangle([x + 18, y + 18, x + w - 18, y + 54], radius=14, fill=(30, 40, 35, alpha))
     draw.ellipse([x + 28, y + 28, x + 38, y + 38], fill=(60, 220, 160, alpha))
-    draw.text((x + 46, y + 26), badge_text, font=_get_cn_font(15), fill=(255, 255, 255, alpha))
+    draw.text((x + 46, y + 26), safe_text(badge_text), font=_get_cn_font(15), fill=(255, 255, 255, alpha))
     portrait_box = [x + 18, y + 62, x + w - 18, y + h - 90]
     draw.rectangle(portrait_box, fill=(205, 205, 200, alpha))
     cx, cy = (portrait_box[0] + portrait_box[2]) // 2, (portrait_box[1] + portrait_box[3]) // 2
     f_icon = _get_cn_font(24)
     label = "人像位"
     tw = measure_width(draw, label, f_icon)
-    draw.text((cx - tw / 2, cy - 12), label, font=f_icon, fill=(140, 140, 135, alpha))
+    draw.text((cx - tw / 2, cy - 12), safe_text(label), font=f_icon, fill=(140, 140, 135, alpha))
 
 
 def draw_caption_bar(img, cn_text, en_text, W, H, local_ms, enter_at_ms):
@@ -158,10 +158,10 @@ def draw_caption_bar(img, cn_text, en_text, W, H, local_ms, enter_at_ms):
     f_cn = _get_cn_font(26)
     cn_text = single_line(cn_text)
     en_text = single_line(en_text) if en_text else ""
-    draw.text((x + 26, y + 14), cn_text, font=f_cn, fill=(255, 255, 255, alpha))
+    draw.text((x + 26, y + 14), safe_text(cn_text), font=f_cn, fill=(255, 255, 255, alpha))
     if en_text:
         f_en = _get_en_font(18)
-        draw.text((x + 26, y + 56), en_text, font=f_en, fill=(220, 220, 220, int(alpha * 0.85)))
+        draw.text((x + 26, y + 56), safe_text(en_text), font=f_en, fill=(220, 220, 220, int(alpha * 0.85)))
 
 
 ELEMENT_RENDERERS = {
@@ -184,7 +184,7 @@ def render_ai_disclosure_label(img: Image.Image, W: int, H: int) -> None:
     box_w, box_h = int(text_w) + 24, 38
     x, y = W - box_w - 16, 16  # 放在右上角，避开底部字幕条
     draw.rounded_rectangle([x, y, x + box_w, y + box_h], radius=8, fill=(0, 0, 0, 140))
-    draw.text((x + 12, y + 5), DISCLOSURE_TEXT, font=font, fill=(255, 255, 255, 235))
+    draw.text((x + 12, y + 5), safe_text(DISCLOSURE_TEXT), font=font, fill=(255, 255, 255, 235))
 
 
 def render_hyperframes_frame(style, scene: dict, local_ms: float, W: int, H: int) -> Image.Image:

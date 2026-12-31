@@ -12,7 +12,7 @@ import os
 import shutil
 import uuid
 
-from . import script_builder, tts, ffmpeg_export, db, ai_disclosure, creation_modes
+from . import script_builder, text_layout, tts, ffmpeg_export, db, ai_disclosure, creation_modes
 from . import asr_alignment
 from .renderer import render_video_frames
 from .hyperframes_renderer import render_hyperframes_video_frames
@@ -59,6 +59,13 @@ async def run_pipeline(
     portrait_id / scene_media_ids 只对"简单风格"且创作模式注册表允许时生效；
     知识图解风(hyperframes)有独立人像占位元素，不接受外部人像图片（规则二/四）。
     """
+    # 最后一道入口清洗：管理端「重跑」历史任务时 text 直接来自数据库，
+    # 可能是修复前存下的多行文案；这里统一压平，避免把换行喂给 Pillow。
+    text = text_layout.sanitize_text(text)
+    if not text:
+        db.update_task_state(task_id, status="failed", error="文案为空（清洗后无有效内容）")
+        return
+
     task_dir = os.path.join(STORAGE_DIR, task_id)
     os.makedirs(task_dir, exist_ok=True)
     db.update_task_state(task_id, status="running")
@@ -89,7 +96,14 @@ async def run_pipeline(
 
     except Exception as e:
         heartbeat.cancel()
-        db.update_task_state(task_id, status="failed", error=str(e))
+        message = str(e)
+        if "measure length of multiline text" in message:
+            # 理论上不会走到这里（入口/渲染层都有兜底），留着方便以后定位
+            message = (
+                "文案里含换行符导致图片文字测量失败（已在本版本修复，如仍出现请把这条文案反馈给开发）："
+                + message
+            )
+        db.update_task_state(task_id, status="failed", error=message)
         if user_id and credits_used > 0:
             # 退实际扣掉的积分（运营可能把单价配成 >1，退 1 会让用户白亏）
             db.refund_credit(user_id, credits_used)

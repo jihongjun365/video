@@ -15,7 +15,7 @@ import os
 import math
 from PIL import Image, ImageDraw, ImageFont
 
-from .text_layout import measure_width, single_line
+from .text_layout import measure_width, safe_text, single_line
 from .styles import StylePack
 
 # 字体路径：Linux 服务器上常见的开源中文字体位置，部署时请确认字体文件实际存在，
@@ -146,16 +146,16 @@ def render_title(draw_img: Image.Image, style: StylePack, title: str, highlight:
 
     fx = cx - int(total_w * (scale if not has_card else 1)) // 2
     fy = cy - style.title_font_size // 2
-    draw.text((fx, fy), title, font=font, fill=tuple(style.text_color) + (alpha,))
+    draw.text((fx, fy), safe_text(title), font=font, fill=tuple(style.text_color) + (alpha,))
     if highlight:
         hl_x = fx + text_w + 10
         hl_rgb = tuple(style.highlight_color[:3])
         if has_card:
             hl_box = [hl_x - 6, fy - 4, hl_x + hl_w + 6, fy + style.title_font_size + 4]
             draw.rounded_rectangle(hl_box, radius=6, fill=hl_rgb + (alpha,))
-            draw.text((hl_x, fy), highlight, font=font, fill=(20, 20, 20, alpha))
+            draw.text((hl_x, fy), safe_text(highlight), font=font, fill=(20, 20, 20, alpha))
         else:
-            draw.text((hl_x, fy), highlight, font=font, fill=hl_rgb + (alpha,))
+            draw.text((hl_x, fy), safe_text(highlight), font=font, fill=hl_rgb + (alpha,))
 
 
 def render_subtitle(draw_img: Image.Image, style: StylePack, words: list[dict], local_ms: float, W: int, H: int) -> None:
@@ -170,7 +170,7 @@ def render_subtitle(draw_img: Image.Image, style: StylePack, words: list[dict], 
         visible = [w["text"] for w in words if local_ms >= w["start_ms"]]
         text = single_line("".join(visible))
         tw = measure_width(draw, text, font_normal)
-        draw.text((W // 2 - tw // 2, int(H * 0.78)), text, font=font_normal, fill=tuple(style.text_color) + (255,))
+        draw.text((W // 2 - tw // 2, int(H * 0.78)), safe_text(text), font=font_normal, fill=tuple(style.text_color) + (255,))
         return
 
     widths = []
@@ -188,7 +188,7 @@ def render_subtitle(draw_img: Image.Image, style: StylePack, words: list[dict], 
             tuple(style.highlight_color[:3]) + (255,) if is_active
             else (tuple(style.text_color) + (255,) if has_appeared else tuple(style.text_color) + (90,))
         )
-        draw.text((x, y), single_line(w["text"]), font=font, fill=color)
+        draw.text((x, y), safe_text(w["text"]), font=font, fill=color)
         x += wid + 14
 
 
@@ -212,7 +212,7 @@ def render_ai_disclosure_label(draw_img: Image.Image, W: int, H: int) -> None:
     x, y = W - box_w - 16, H - box_h - 16
     # 加半透明深色底，保证在浅色风格（图标动画风/知识图解风）上也清晰可见
     draw.rounded_rectangle([x, y, x + box_w, y + box_h], radius=8, fill=(0, 0, 0, 140))
-    draw.text((x + 12, y + 5), DISCLOSURE_TEXT, font=font, fill=(255, 255, 255, 235))
+    draw.text((x + 12, y + 5), safe_text(DISCLOSURE_TEXT), font=font, fill=(255, 255, 255, 235))
 
 
 def render_portrait_layer(frame: Image.Image, portrait_rgba: Image.Image, W: int, H: int) -> None:

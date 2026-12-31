@@ -35,7 +35,8 @@ from . import (
     batch_factory,
 )
 from .styles import list_styles, get_style
-from . import admin_console, credit_rules, dialog_rules, media_auth, quota_rules, redeem_rules, security, security_headers
+from . import (admin_console, credit_rules, dialog_rules, media_auth, quota_rules, redeem_rules,
+               security, security_headers, text_layout)
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -534,7 +535,11 @@ async def generate(
     background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
 ):
-    if not req.text or not req.text.strip():
+    # 入口清洗：把换行/制表/零宽等控制字符统一成空格。
+    # Pillow 的 textlength() 遇到 "\n" 会直接抛 "can't measure length of multiline text"，
+    # 虽然渲染层已有 single_line/measure_width 兜底，这里再从入口掐掉一类脏输入。
+    req.text = text_layout.sanitize_text(req.text)
+    if not req.text:
         raise HTTPException(status_code=400, detail="文案不能为空")
     if len(req.text) > 600:
         raise HTTPException(status_code=400, detail="MVP版本暂限制文案长度<=600字，避免单条视频过长")
@@ -590,7 +595,7 @@ async def generate_batch(
     accepted: list[tuple[int, str]] = []
     rejected: list[dict] = []
     for idx, text in enumerate(req.texts):
-        value = (text or "").strip()
+        value = text_layout.sanitize_text(text)
         if not value or len(value) > 600:
             rejected.append({"index": idx, "reason": "文案为空或超过600字"})
             continue

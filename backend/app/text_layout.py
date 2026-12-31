@@ -20,15 +20,26 @@ Pillow 的 `ImageDraw.textlength()` 最终调用 `FreeTypeFont.getlength()`，�
 """
 import re
 
-_CONTROL_RE = re.compile(r"[\r\n\u2028\u2029\t\v\f]+")
+# 会把 Pillow 测量/绘制搞坏、或在画面上显示成方块的一类字符：
+# C0 控制符(\x00-\x1f)、DEL(\x7f)、C1 控制符(\x80-\x9f，含 NEL \u0085)、
+# Unicode 行/段分隔符(\u2028 \u2029)、以及零宽字符(\u200b-\u200d \ufeff)
+_CONTROL_RE = re.compile(r"[\r\n\u2028\u2029\t\v\f\x00-\x1f\x7f-\x9f\u200b-\u200d\ufeff]+")
 _SPACES_RE = re.compile(r"[ ]{2,}")
 
 
-def normalize_newlines(text: str) -> str:
-    """统一换行符：\r\n / \r / U+2028 / U+2029 / 制表 -> 空格"""
+def sanitize_text(text) -> str:
+    """
+    入场清洗：把控制字符/换行统一成空格并压掉多余空白。
+    用于 API 入口（文案、卖点、CTA 等），保证任何下游渲染/测量都不会拿到换行。
+    """
     if not text:
         return ""
     return _SPACES_RE.sub(" ", _CONTROL_RE.sub(" ", str(text))).strip()
+
+
+def normalize_newlines(text: str) -> str:
+    """统一换行符与控制字符：\r\n / \r / U+2028 / U+2029 / 制表 / C0C1 -> 空格"""
+    return sanitize_text(text)
 
 
 def single_line(text: str) -> str:
@@ -55,7 +66,15 @@ def measure_width(draw, text: str, font) -> int:
     for line in lines:
         try:
             widths.append(draw.textlength(line, font=font))
-        except (ValueError, AttributeError, TypeError):
+        except Exception:   # noqa: BLE001 —— 测量失败绝不能让整条渲染任务崩掉
             # 极端兜底：字体不支持/文本异常时按字数粗略估算，不让渲染链路中断
             widths.append(len(line) * max(8, getattr(font, "size", 24) * 0.9))
     return int(max(widths) if widths else 0)
+
+
+def safe_text(text) -> str:
+    """
+    绘制前的最后一道关：单行排版元素一律压成单行。
+    约定：卡片标题/字幕/标签/图解元素都是单行排版，想换行请自己拆成多个元素。
+    """
+    return single_line(text)

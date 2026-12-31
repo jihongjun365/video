@@ -16,7 +16,7 @@ import io
 import os
 import re
 
-from . import dialog_rules, video_skills
+from . import dialog_rules, text_layout, video_skills
 
 MAX_SCRIPTS = 100
 MAX_SCRIPT_LENGTH = 600
@@ -161,9 +161,9 @@ async def generate_scripts(payload: dict) -> dict:
         if not (os.environ.get("OPENAI_API_KEY") and video_skills._OPENAI_SDK_AVAILABLE):
             raise LLMUnavailable("服务端未配置 OPENAI_API_KEY，无法进行真实 AI 扩写；请改用「模板组合」引擎")
 
-        user_input = payload.get("llm_prompt") or " ".join(filter(None, [
-            f"业务：{payload.get('business', '')}",
-            f"目标人群：{payload.get('audience', '')}",
+        user_input = text_layout.sanitize_text(payload.get("llm_prompt") or "") or " ".join(filter(None, [
+            f"业务：{text_layout.sanitize_text(payload.get('business', ''))}",
+            f"目标人群：{text_layout.sanitize_text(payload.get('audience', ''))}",
             "卖点：" + "、".join(_clean_list(payload.get("selling_points"), [])),
         ]))
         sem = asyncio.Semaphore(3)
