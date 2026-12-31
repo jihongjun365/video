@@ -6,6 +6,7 @@ import type { AppliedPreset, BootstrapData, TaskView } from "@/lib/types";
 import SourcePicker from "./SourcePicker";
 import TaskCenter from "./TaskCenter";
 import TopUpSheet from "./TopUpSheet";
+import FactoryPanel from "./FactoryPanel";
 
 function ComplianceBar({ system }: { system: BootstrapData["system"] }) {
   return (
@@ -33,7 +34,7 @@ export default function Workspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [email, setEmail] = useState(initialEmail);
   const [credits, setCredits] = useState(initialCredits);
-  const [view, setView] = useState<"create" | "tasks">("create");
+  const [view, setView] = useState<"create" | "factory" | "tasks">("create");
   const [topUpOpen, setTopUpOpen] = useState(false);
 
   // 创作表单默认值由模板/系统注册表提供，用户无需逐项配置
@@ -60,7 +61,7 @@ export default function Workspace({
 
   const refreshHistory = useCallback(async () => {
     try {
-      const res = await apiFetch<{ history: TaskView[] }>("/api/history", { headers: authHeaders });
+      const res = await apiFetch<{ history: TaskView[] }>("/api/history?limit=200", { headers: authHeaders });
       setTasks((prev) => {
         const active = prev.filter((t) => t.status === "pending" || t.status === "running");
         const map = new Map<string, TaskView>();
@@ -249,10 +250,13 @@ export default function Workspace({
 
       <nav className="top-nav">
         <button type="button" className={view === "create" ? "active" : ""} onClick={() => setView("create")}>
-          创作
+          单条创作
+        </button>
+        <button type="button" className={view === "factory" ? "active" : ""} onClick={() => setView("factory")}>
+          日产100条
         </button>
         <button type="button" className={view === "tasks" ? "active" : ""} onClick={() => setView("tasks")}>
-          任务与历史{activeCount > 0 ? ` (${activeCount})` : ""}
+          任务{activeCount > 0 ? ` (${activeCount})` : ""}
         </button>
         <button type="button" className="nav-right" onClick={onLogout}>退出</button>
       </nav>
@@ -373,6 +377,19 @@ export default function Workspace({
 
             <TaskCenter tasks={tasks.slice(0, 3)} onRefresh={refreshHistory} />
           </>
+        ) : view === "factory" ? (
+          <FactoryPanel
+            token={token}
+            bootstrap={data}
+            credits={credits}
+            tasks={tasks}
+            onCreditsChanged={setCredits}
+            onTopUp={() => setTopUpOpen(true)}
+            onTasksCreated={(ids) => {
+              setActiveIds((prev) => [...prev, ...ids]);
+              refreshHistory();
+            }}
+          />
         ) : (
           <TaskCenter tasks={tasks} onRefresh={refreshHistory} />
         )}

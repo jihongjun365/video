@@ -430,3 +430,83 @@ video { width: 100%; border-radius: 10px; margin-top: 10px; background: #000; }
 .auth-wrapper input { margin-bottom: 8px; }
 .auth-wrapper .primary { margin-top: 6px; }
 .qc-note { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+
+/* ---------- 日产100条批量工厂 ---------- */
+.factory-hero { border-color: rgba(245, 197, 66, 0.35); }
+.segmented.two-col { grid-template-columns: repeat(2, 1fr); }
+.factory-form .count-input { max-width: 76px; padding: 6px 8px; }
+
+.factory-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 12px 0;
+}
+.factory-stats.four { grid-template-columns: repeat(4, 1fr); }
+.factory-stats > div {
+  background: #0e141b;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 6px;
+  text-align: center;
+}
+.factory-stats strong { display: block; font-size: 18px; color: var(--accent); }
+.factory-stats span { font-size: 11px; color: var(--muted); }
+
+.factory-toolbar {
+  display: flex;
+  gap: 14px;
+  margin: 6px 0 8px;
+}
+.script-list {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px;
+  background: #0e141b;
+}
+.script-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.script-row:last-child { border-bottom: none; }
+.script-no {
+  flex: 0 0 26px;
+  font-size: 11px;
+  color: var(--muted);
+  padding-top: 10px;
+  text-align: center;
+}
+.script-row textarea { flex: 1; min-height: 52px; font-size: 12px; }
+.link-btn.danger { color: var(--danger); margin-top: 10px; }
+
+.progress-track {
+  height: 6px;
+  background: #0e141b;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 10px 0;
+}
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--teal));
+  transition: width 0.3s ease;
+}
+.factory-result-list {
+  max-height: 420px;
+  overflow-y: auto;
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.factory-result-row {
+  display: flex;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.factory-result-body { flex: 1; min-width: 0; }
+.factory-result-body .muted-xs { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

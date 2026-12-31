@@ -139,3 +139,34 @@ class ExpandSkillRequest(BaseModel):
 class ExpandSkillResponse(BaseModel):
     script: str
     expanded: bool  # False=未启用AI扩写(无LLM密钥)，原样返回，前端应提示用户自行完善文案
+
+
+class ScriptBatchRequest(BaseModel):
+    skill_id: str = "lead_generation"
+    business: str = ""          # 业务/产品名称
+    audience: str = ""          # 目标人群
+    selling_points: list[str] = Field(default_factory=list)  # 卖点列表，也接受逗号分隔字符串
+    cta: str = ""               # 行动指引（获客钩子）
+    count: int = Field(100, ge=1, le=100)
+    engine: Literal["template", "llm"] = "template"  # template=确定性骨架组合(非AI)；llm=真实LLM扩写
+    llm_prompt: str = ""        # 仅 llm 引擎使用
+    exclude: list[str] = Field(default_factory=list)  # 已存在的文案，避免重复生成
+
+
+class ScriptBatchResponse(BaseModel):
+    scripts: list[str]
+    source: str                 # "template_combo" | "llm_expand"
+    ai_generated: bool          # 如实区分是否 AI 生成
+    count: int
+    notice: str
+
+
+class ScriptImportRequest(BaseModel):
+    raw: str
+
+
+class ScriptImportResponse(BaseModel):
+    texts: list[str]
+    skipped: list[dict]
+    total: int
+    unique: int

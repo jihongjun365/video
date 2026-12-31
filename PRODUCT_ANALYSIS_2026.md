@@ -235,8 +235,9 @@
 | P2 | 音色目录 `/api/voices`（多语种 + JSON 扩展）；排队保护 429；`/api/usage` 用量统计；导出后清理逐帧 PNG | 对象存储/CDN、团队空间/API 开放、发布数据复盘 |
 
 | UI/流程重构 | 三步工作台（01 内容来源 / 02 文案与设置 / 03 任务与成片）；`GET /api/bootstrap` 首屏聚合；模板自动带出推荐风格与模式；复杂参数收进高级设置 | 真实支付/审核/TTS 网关端到端联调 |
+| 日产100条获客视频工厂 | `batch_factory.py` 100 篇口播文案组合（非AI，如实标注）+ TXT/CSV 导入清洗；前端自动分批排产、429 自动等待、100 条历史与 CSV 清单导出 | 真实 100 条视频编码压测、商业 TTS 与审核网关端到端联调 |
 
-验证状态：`backend` 16 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过；外部服务真实调用与完整 FFmpeg 编码链路未在沙盒验证（详见各模块文档与 `ARCHITECTURE_AND_PRODUCT.md`）。
+验证状态：`backend` 22 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过；外部服务真实调用与完整 FFmpeg 编码链路未在沙盒验证（详见各模块文档与 `ARCHITECTURE_AND_PRODUCT.md`）。
 
 ---
 

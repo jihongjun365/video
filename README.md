@@ -189,3 +189,20 @@ npm run dev
 - **替代旧组件**：页面入口 `app/page.tsx` 已挂载 `Workspace`，`globals.css` 为新布局重写；旧 `HistoryPanel.tsx` / `PackagesPanel.tsx` 不再接入主流程，其能力由 `TaskCenter.tsx` / `TopUpSheet.tsx` 承接。
 - **同域 API 代理**：`app/api/[...path]/route.ts` 替代裸 `rewrites` 转发 `/api/*`；后端容器未启动或连接被拒时返回结构化 JSON 503（写明 backend 地址与排查命令），避免 Next 裸 rewrite 吐出纯文本 `Internal Server Error` 导致前端 `res.json()` 崩溃
 - **验证**：`backend` 16 项 unittest 通过（含 `/api/bootstrap` 与模板默认参数解析），`frontend` `npx tsc --noEmit` 与 `npm run build` 通过。受沙盒无 FFmpeg/外部服务限制，真实视频编码与真实网关调用仍未端到端验证。
+
+---
+
+## 日产 100 条获客口播视频（批量工厂）
+
+围绕「100 篇文案 → 100 条获客视频」的真实产能需求，在顶部导航新增 **「日产100条」** 工作台（`frontend/components/FactoryPanel.tsx`），把原来每次最多 10 条、还需要手动多批提交的流程做成自动排产：
+
+1. **01 准备文案**：
+   - `POST /api/scripts/generate`：填业务 / 目标人群 / 卖点 / 行动指引 / 数量（1–100），后端 `batch_factory.py` 用 8 种开场 × 6 种论证 × 4 种行动指引 × 卖点轮换，确定性组合出 100 篇不重复口播文案。**默认引擎是「模板组合（非 AI）」，返回值 `ai_generated=False` / `source=template_combo` 如实标注**；显式选 `engine=llm` 才真实调用 LLM（单次≤10，未配置 `OPENAI_API_KEY` 直接 503，不假装扩写）。文案阶段不消耗额度。
+   - `POST /api/scripts/import`：支持 TXT 每行一条或 CSV（自动识别「文案/text/script」列），自动去编号、去重、剔除空行与超 600 字条目。
+2. **02 确认清单与成片设置**：按「获客引流」技能自动匹配推荐风格与创作模式，文案逐条可编辑/删除/去重/导出 CSV，复杂参数收进高级设置；展示可用文案数、待排产数、剩余额度与实时队列占用。
+3. **03 自动分批排产与进度**：前端按后端 `batch_texts_limit=10` 自动拆批调用 `/api/generate/batch`；遇到队列满（429）自动等待 5 秒重试，**不绕过后端排队保护与内容审核**；展示已完成 / 排队生成中 / 失败未通过 / 提交进度，支持暂停/继续、失败项重试、逐条预览下载与「成片清单 CSV」导出。
+4. **配套后端能力**：`GET /api/queue/status` 暴露实时排队占用；`GET /api/history?limit=200` 解决默认 20 条历史看不到当日 100 条的问题；`MAX_QUEUED_TASKS` 环境变量允许在性能足够的机器上把排队上限从默认 10 放宽到 20–50（见 `backend/.env.example`）。
+
+**诚实说明**：单机渲染并发默认为 2，100 条按队列顺序生成，不会瞬间全部完成；模板组合文案需用户核对真实业务信息，不含绝对化/功效承诺用语。所有成片仍带「AI生成」显式标识与 MP4 元数据隐式标识，且逐条经过内容审核与 1 条 = 1 次额度计费。
+
+验证：`backend` 22 项 unittest 全部通过（含 100 篇去重/长度/合规、导入清洗、LLM 缺失 503、10 批×10 条排产与 100 条历史可见性），`frontend` `tsc --noEmit` 与 `npm run build` 通过。

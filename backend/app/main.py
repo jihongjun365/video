@@ -12,7 +12,7 @@ import os
 import traceback
 import uuid
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header, UploadFile, File, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,10 +26,12 @@ from .schemas import (
     RedeemRequest, RedeemResponse,
     SceneMediaUploadResponse,
     ExpandSkillRequest, ExpandSkillResponse,
+    ScriptBatchRequest, ScriptBatchResponse, ScriptImportRequest, ScriptImportResponse,
 )
 from . import (
     pipeline, video_extract, db, auth, portrait_matting, payment, content_moderation,
     config, alipay_service, creation_modes, video_skills, templates, voice_catalog, tts, ai_disclosure,
+    batch_factory,
 )
 from .styles import list_styles, get_style
 
@@ -206,6 +208,34 @@ async def expand_skill(req: ExpandSkillRequest, current_user: dict = Depends(get
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return ExpandSkillResponse(**result)
+
+
+@app.post("/api/scripts/generate", response_model=ScriptBatchResponse)
+async def generate_scripts(req: ScriptBatchRequest, current_user: dict = Depends(get_current_user)):
+    """批量口播文案生成（日产100条场景）：默认确定性模板组合，不消耗生成额度；AI 扩写需显式选择"""
+    try:
+        return ScriptBatchResponse(**await batch_factory.generate_scripts(req.model_dump()))
+    except batch_factory.LLMUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/scripts/import", response_model=ScriptImportResponse)
+def import_scripts(req: ScriptImportRequest, current_user: dict = Depends(get_current_user)):
+    """批量导入已有文案（TXT 每行一条或 CSV 文案列），自动清洗编号、去重和长度校验"""
+    return ScriptImportResponse(**batch_factory.parse_imported_scripts(req.raw))
+
+
+@app.get("/api/queue/status")
+def queue_status():
+    """实时排队占用，供前端批量工厂自动分批与限速（不绕过后端保护）"""
+    return {
+        "active": db.active_task_count(),
+        "max_queued": config.get_max_queued_tasks(),
+        "max_concurrent": config.get_max_concurrent_renders(),
+        "batch_texts_limit": 10,
+    }
 
 
 @app.get("/api/creation_modes")
@@ -510,12 +540,13 @@ def extract_video(req: ExtractRequest):
 
 
 @app.get("/api/history")
-def get_history(current_user: dict = Depends(get_current_user)):
+def get_history(limit: int = Query(20, ge=1, le=200), current_user: dict = Depends(get_current_user)):
     """
     生成历史记录 —— 从 SQLite 读取，联查持久化状态（task_states），
     服务重启后仍能看到 done/failed 状态，不再依赖内存字典。
+    日产100条场景可传 limit=200 拉回完整当日记录。
     """
-    tasks = db.list_user_tasks(current_user["id"])
+    tasks = db.list_user_tasks(current_user["id"], limit)
     results = []
     for t in tasks:
         video_path = os.path.join(pipeline.STORAGE_DIR, t["task_id"], "output.mp4")

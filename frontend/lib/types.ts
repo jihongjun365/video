@@ -96,3 +96,25 @@ export type AppliedPreset = {
   templateId?: string;
   modeId?: string;
 };
+
+export type ScriptBatchResult = {
+  scripts: string[];
+  source: "template_combo" | "llm_expand";
+  ai_generated: boolean;
+  count: number;
+  notice: string;
+};
+
+export type ScriptImportResult = {
+  texts: string[];
+  skipped: { line: number; reason: string; preview: string }[];
+  total: number;
+  unique: number;
+};
+
+export type QueueStatus = {
+  active: number;
+  max_queued: number;
+  max_concurrent: number;
+  batch_texts_limit: number;
+};

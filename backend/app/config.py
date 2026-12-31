@@ -76,5 +76,12 @@ def get_max_concurrent_renders() -> int:
 
 
 def get_max_queued_tasks() -> int:
-    """允许同时处于 pending/running 的任务总数上限（含批量生成的排队条目）"""
-    return max(get_max_concurrent_renders() * 5, 10)
+    """允许同时处于 pending/running 的任务总数上限（含批量生成的排队条目）。
+    默认按单机并发数保守推导（至少10），日产100条场景可用 MAX_QUEUED_TASKS 适度放宽到 20~50；
+    前端批量工厂会自动分批提交并在队列满时等待，绝不绕过这个保护。
+    """
+    default = max(get_max_concurrent_renders() * 5, 10)
+    try:
+        return max(10, min(500, int(os.environ.get("MAX_QUEUED_TASKS", str(default)))))
+    except ValueError:
+        return default
