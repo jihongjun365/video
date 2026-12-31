@@ -49,3 +49,25 @@ docker compose up -d --build
 ```
 
 启动时如果看到类似 `【生产环境配置检查未通过，拒绝启动】` 的报错，说明清单里"法律与资质"之外的安全配置项还没填对，按报错信息逐条修正即可。
+
+### 构建阶段 `pip install` 报 `Read timed out` 怎么办
+
+`backend/Dockerfile` 已针对**大陆部署**做了两件事：
+1. 把 Debian apt 源和 PyPI 源默认都换成清华镜像（PyPI 默认 `https://pypi.tuna.tsinghua.edu.cn/simple`），绕开访问 `deb.debian.org` / `files.pythonhosted.org` 慢的问题；
+2. 把 pip 的读取超时放宽到 120 秒、重试 10 次（apt 同理），应对偶发抖动。
+
+正常构建即可：
+
+```bash
+docker compose up -d --build
+```
+
+如果想换成其他镜像（如阿里云 `https://mirrors.aliyun.com/pypi/simple`、中科大 `https://mirrors.ustc.edu.cn/pypi/simple`）或改回官方源 `https://pypi.org/simple`，在项目根目录 `.env` 或 shell 里设置 `PIP_INDEX_URL` 即可（`docker-compose.yml` 已透传给后端构建），也可以用 `--build-arg`：
+
+```bash
+export PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
+docker compose up -d --build
+# 或：docker compose build --build-arg PIP_INDEX_URL=https://pypi.org/simple backend
+```
+
+`PIP_INDEX_URL` 只作用于 pip 安装步骤，不会残留到运行中的容器环境里。注意 apt 镜像地址是写在 Dockerfile 里的，换 Debian 源需要改 `backend/Dockerfile` 顶部的 `sed` 规则。
