@@ -96,6 +96,16 @@ export type TaskView = {
   } | null;
   ai_disclosure?: boolean;
   batch?: boolean;
+  /** 动态定价账单：预扣/实扣/退补（后端 pricing.settle_task 写入，见 backend/app/pricing.py） */
+  billing?: {
+    charged?: number;
+    credits?: number;
+    refunded?: number;
+    surcharged?: number;
+    cost_yuan?: number;
+    price_yuan?: number;
+    note?: string;
+  } | null;
 };
 
 export type AppliedPreset = {

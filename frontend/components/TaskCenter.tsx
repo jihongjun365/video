@@ -28,6 +28,20 @@ function TaskCard({ task, highlight }: { task: TaskView; highlight?: boolean }) 
       {(task.status === "pending" || task.status === "running") && (
         <div className="progress-hint">配音 → 渲染画面 → 编码导出，请稍候…</div>
       )}
+      {task.billing && (
+        <div className="meta-row" style={{ marginTop: 6 }}>
+          <span>
+            积分：预扣 {task.billing.charged ?? "?"}
+            {typeof task.billing.credits === "number" && task.billing.credits !== task.billing.charged
+              ? ` → 实际 ${task.billing.credits}`
+              : ""}
+            {task.billing.refunded ? `（已退 ${task.billing.refunded}）` : ""}
+            {task.billing.surcharged ? `（已补扣 ${task.billing.surcharged}）` : ""}
+          </span>
+          {typeof task.billing.cost_yuan === "number" && <span>实测成本 ¥{task.billing.cost_yuan.toFixed(3)}</span>}
+          {task.billing.note && <span className="warn-text">{task.billing.note}</span>}
+        </div>
+      )}
       {task.status === "done" && task.video_url && (
         <div style={{ marginTop: 8 }}>
           <div className="task-actions">

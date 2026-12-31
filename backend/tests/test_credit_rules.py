@@ -1,5 +1,8 @@
 """
 积分规则验证：模式 > 风格 > 默认 的优先级、扣费与退款按实际单价、用户余额精确设置、管理端配置页。
+
+注意：这些用例验证的是**固定单价规则本身**，所以显式把计费模式切到 `credit`。
+按实测成本动态定价（`pricing.mode=dynamic`，默认）见 tests/test_dynamic_pricing.py。
 """
 import os
 import sys
@@ -14,7 +17,7 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from app import auth, credit_rules, db  # noqa: E402
+from app import auth, credit_rules, db, pricing  # noqa: E402
 from app.main import app  # noqa: E402
 
 ADMIN_EMAIL = "credit-test-admin@example.com"
@@ -40,12 +43,16 @@ class CreditRuleTests(unittest.TestCase):
         # 单用户公平配额同理：共享库里其它用例留下的任务不该影响这里的断言
         self.user_queue_patch = patch.object(db, "user_active_task_count", return_value=0)
         self.user_queue_patch.start()
+        # 默认计费模式是 dynamic（按实测成本）；这里要测的是固定单价规则，显式切回 credit
+        self._prev_mode = pricing.get_mode()
+        pricing.set_mode("credit")
         self.client = CsrfTestClient(app)
         login_admin(self.client, ADMIN_EMAIL, PASSWORD)
 
     def tearDown(self):
         self.queue_patch.stop()
         self.user_queue_patch.stop()
+        pricing.set_mode(self._prev_mode)
         for key in list(db.get_settings("credit.")):
             db.delete_setting(key)
         self.env.stop()

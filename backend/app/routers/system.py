@@ -15,6 +15,7 @@ from .. import (
     credit_rules,
     db,
     dialog_rules,
+    pricing,
     quota_rules,
     redeem_rules,
     tts,
@@ -22,6 +23,7 @@ from .. import (
 from ..deps import get_current_user, require_admin
 from ..schemas import (
     AdminStats,
+    AdminStatsResponse,
 )
 
 router = APIRouter()
@@ -38,9 +40,16 @@ def queue_status():
     }
 
 
-@router.get("/api/admin/stats", response_model=AdminStats)
+@router.get("/api/admin/stats", response_model=AdminStatsResponse)
 def get_admin_stats(current_user: dict = Depends(require_admin)):
-    return AdminStats(**db.admin_stats())
+    # 定价口径 + 实测成本对账一起返回：管理端首页就能看出"这次改价到底是赚是亏"，
+    # 不用再去翻日志。AdminStats 是白名单模型，所以定价放在额外字段里，避免污染原有契约。
+    stats = AdminStats(**db.admin_stats())
+    return AdminStatsResponse(
+        **stats.model_dump(),
+        pricing=pricing.describe(),
+        cost_observed=pricing.observed(),
+    )
 
 
 @router.get("/api/system/status")

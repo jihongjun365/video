@@ -10,6 +10,7 @@ from .. import (
     config,
     db,
     payment,
+    pricing,
     redeem_rules,
     security,
 )
@@ -17,12 +18,39 @@ from ..deps import get_current_user
 from ..schemas import (
     CreateOrderRequest,
     CreateOrderResponse,
+    PriceQuoteRequest,
+    PriceQuoteResponse,
     RedeemRequest,
     RedeemResponse,
     UserUsageStats,
 )
 
 router = APIRouter()
+
+
+@router.post("/api/pricing/quote", response_model=PriceQuoteResponse)
+def price_quote(req: PriceQuoteRequest, current_user: dict = Depends(get_current_user)):
+    """
+    下单前试算：这条大概扣多少积分。
+
+    为什么要这个接口：改成按实测成本定价后，扣费不再是一个固定数字，
+    用户点"生成"之前就该看到大概要花多少，而不是提交后才知道。
+    **只回积分**，不回单价和成本明细 —— 那些是运营数据（毛利），不能给到用户端。
+    """
+    if pricing.get_mode() != "dynamic":
+        from .. import credit_rules
+        fixed = credit_rules.cost_for("talking_head" if req.kind == "talking_head" else None, None)
+        return PriceQuoteResponse(
+            credits=fixed, credits_estimated=False, mode="credit",
+            note="当前为固定单价计费，提交即按此积分扣费。",
+        )
+    quote = pricing.estimate_credits(req.kind, text=req.text, duration_ms=req.duration_ms)
+    return PriceQuoteResponse(
+        credits=quote["credits"],
+        credits_estimated=True,
+        mode="dynamic",
+        note="按本次篇幅/片长估算，跑完按实测用量多退少补；失败全额退回。",
+    )
 
 
 @router.post("/api/redeem", response_model=RedeemResponse)

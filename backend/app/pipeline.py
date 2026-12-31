@@ -9,17 +9,69 @@ P1 模式：创作模式通过注册表字段（accepts_portrait/accepts_scene_m
 """
 import asyncio
 import json
+import logging
 import os
 import shutil
+import time
 import uuid
 
-from . import ai_disclosure, asr_alignment, creation_modes, db, ffmpeg_export, script_builder, text_layout, tts
+from . import ai_disclosure, asr_alignment, creation_modes, db, ffmpeg_export, pricing, script_builder, text_layout, tts
 from .hyperframes_renderer import render_hyperframes_video_frames
 from .renderer import render_video_frames
 from .styles import StylePack, get_style
 
 STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "storage")
 os.makedirs(STORAGE_DIR, exist_ok=True)
+
+
+_billing_logger = logging.getLogger("billing")
+
+
+def _build_usage(
+    kind: str, started: float, output_path: str | None = None, tts_chars: int = 0,
+    output_duration_ms: int = 0, source_bytes: int = 0,
+) -> dict:
+    """
+    真实用量：机时按墙钟时间（含 TTS、渲染、编码、质检整段），字数/体积都是实测值。
+
+    【如实说明】墙钟时间在多任务并发时会低估 CPU 成本；需要更准就得按 cgroup/psutil 采 CPU 时间，
+    本机单 worker 串行的场景下墙钟时间就是成本上限，先按这个口径来。
+    """
+    output_bytes = os.path.getsize(output_path) if output_path and os.path.exists(output_path) else 0
+    return {
+        "kind": kind,
+        "machine_seconds": round(max(0.0, time.monotonic() - started), 2),
+        "tts_chars": int(tts_chars),
+        "output_bytes": output_bytes,
+        "source_bytes": int(source_bytes),
+        "output_duration_ms": int(output_duration_ms or 0),
+    }
+
+
+def _settle(task_id: str, user_id: str | None, credits_used: int, usage: dict) -> dict | None:
+    """记用量 + 动态定价结算（多退少补）。结算失败绝不能让任务本身失败。"""
+    try:
+        # 关键：先保住已有账单再写用量。worker 重试/管理端重跑会走到这里第二次，
+        # 如果把带 settlement 的 usage 整块覆盖掉，结算就会以为"还没结过"而重复退钱。
+        existing = (db.get_task_state(task_id) or {}).get("usage") or {}
+        merged = dict(usage)
+        if isinstance(existing.get("settlement"), dict):
+            merged["settlement"] = existing["settlement"]
+        db.update_task_state(task_id, usage=merged)
+        if pricing.get_mode() != "dynamic":
+            return None
+        settlement = pricing.settle_task(task_id, user_id, credits_used, usage)
+        _billing_logger.info(
+            "task settled", extra={
+                "task_id": task_id, "charged": settlement.get("charged"),
+                "credits": settlement.get("credits"), "refunded": settlement.get("refunded"),
+                "cost_yuan": settlement.get("cost_yuan"),
+            },
+        )
+        return settlement
+    except Exception as e:      # 账可以后面补，成片不能因为算钱失败而丢
+        _billing_logger.warning("结算失败（成片保留）: %s", e, extra={"task_id": task_id})
+        return None
 
 
 def create_task() -> str:
@@ -84,6 +136,7 @@ async def run_talking_head(
     os.makedirs(task_dir, exist_ok=True)
     db.update_task_state(task_id, status="running")
     heartbeat = asyncio.create_task(_heartbeat(task_id))
+    started = time.monotonic()
 
     try:
         meta = talking_head_service.read_meta(source_id)
@@ -254,6 +307,12 @@ async def run_talking_head(
             "qc": qc,
             "content_source": "user_recording",
         })
+        # 动态定价结算：真实机时/成片体积/源片体积都有了，多扣的退回、少扣的补上
+        _settle(task_id, user_id, credits_used, _build_usage(
+            "talking_head", started, output_path=out_path, tts_chars=0,
+            output_duration_ms=talking_head.total_kept_ms(keeps),
+            source_bytes=os.path.getsize(source_file) if os.path.exists(source_file) else 0,
+        ))
 
     except Exception as e:
         heartbeat.cancel()
@@ -287,6 +346,7 @@ async def run_pipeline(
     os.makedirs(task_dir, exist_ok=True)
     db.update_task_state(task_id, status="running")
     heartbeat = asyncio.create_task(_heartbeat(task_id))
+    started = time.monotonic()
 
     try:
         style = get_style(style_id)
@@ -300,9 +360,9 @@ async def run_pipeline(
         metadata = ai_disclosure.build_video_metadata(task_id, style.style_id)
 
         if style.engine == "hyperframes":
-            await _run_hyperframes_pipeline(task_id, task_dir, text, style, voice, speech_rate, metadata)
+            parts = await _run_hyperframes_pipeline(task_id, task_dir, text, style, voice, speech_rate, metadata)
         else:
-            await _run_simple_pipeline(
+            parts = await _run_simple_pipeline(
                 task_id, task_dir, text, style, voice,
                 portrait_id if allow_portrait else None,
                 speech_rate,
@@ -310,6 +370,13 @@ async def run_pipeline(
                 metadata,
             )
         heartbeat.cancel()
+
+        state = db.get_task_state(task_id) or {}
+        _settle(task_id, user_id, credits_used, _build_usage(
+            "text", started, output_path=state.get("video_path"),
+            tts_chars=(parts or {}).get("tts_chars", 0),
+            output_duration_ms=(parts or {}).get("duration_ms", 0),
+        ))
 
     except Exception as e:
         heartbeat.cancel()
@@ -363,6 +430,11 @@ async def _run_hyperframes_pipeline(
         "content_source": scene_script.get("content_source"),
         "tts_provider": tts_result.get("provider"),
     })
+    # 计费用的真实用量：只有真实配音才按字数算钱（静音回退不该让用户为"假配音"付费）
+    return {
+        "tts_chars": len(text) if tts_result.get("is_real_tts") else 0,
+        "duration_ms": int(tts_result.get("duration_ms") or 0),
+    }
 
 
 async def _run_simple_pipeline(
@@ -463,6 +535,13 @@ async def _run_simple_pipeline(
         "is_real_tts": any_real_tts,
         "tts_provider": tts_provider,
     })
+    # 计费用量：字数按逐场景真实送去合成的字数累加（不是用户输入的原文长度，清洗/拆句会变），
+    # 时长取各场景音频实测之和。静音回退时字数记 0 —— 没花的钱不算钱。
+    real_chars = sum(len(scene["raw_text"]) for scene in scene_script["scenes"]) if any_real_tts else 0
+    return {
+        "tts_chars": real_chars,
+        "duration_ms": sum(int(t.get("duration_ms") or 0) for t in tts_results),
+    }
 
 
 def _concat_audio(audio_paths: list[str], out_path: str) -> None:

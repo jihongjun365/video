@@ -11,7 +11,7 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from app import batch_factory, config, db, pipeline  # noqa: E402
+from app import batch_factory, config, db, pipeline, pricing  # noqa: E402
 
 
 class ScriptFactoryTests(unittest.TestCase):
@@ -72,6 +72,8 @@ class FactoryApiFlowTests(unittest.TestCase):
         self.db_patch = patch.object(db, "DB_PATH", os.path.join(self.tmp, "test.db"))
         self.db_patch.start()
         db.init_db()
+        # 批量 10 条要断言「正好扣 10 积分」：这里固定单价，动态定价的用例见 test_dynamic_pricing.py
+        pricing.set_mode("credit")
 
         async def fake_run_pipeline(task_id, *args, **kwargs):
             db.update_task_state(task_id, status="done", video_path=os.path.join(self.tmp, task_id, "output.mp4"),

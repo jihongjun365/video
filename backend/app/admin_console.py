@@ -33,6 +33,7 @@ from . import (
     csrf,
     db,
     dialog_rules,
+    pricing,
     quota_rules,
     rbac,
     redeem_rules,
@@ -180,7 +181,7 @@ def _page(title: str, body: str, admin: dict | None = None, active: str = "") ->
     nav = ""
     if admin:
         items = [("", "概览"), ("users", "用户"), ("orders", "订单"), ("tasks", "任务"),
-                 ("channels", "渠道"), ("redeem", "兑换码"), ("credits", "积分规则"),
+                 ("channels", "渠道"), ("redeem", "兑换码"), ("credits", "积分规则"), ("pricing", "成本定价"),
                  ("quota", "并发配额"), ("dialog", "对话规则"), ("security", "安全"),
                  ("system", "系统状态")]
         links = "".join(
@@ -1166,6 +1167,140 @@ def clear_style_cost(request: Request, style_id: str = Form("")):
     credit_rules.clear_style_cost(style_id)
     _audit(admin, "clear_credit_style", style_id)
     return _redirect("/admin/credits?saved=1")
+
+
+# ================= 成本定价（动态定价，第 16 轮） =================
+
+_PRICE_LABELS = {
+    "machine_hour_yuan": "机时（元/小时）",
+    "tts_1k_chars_yuan": "配音（元/千字）",
+    "storage_gb_month_yuan": "存储（元/GB·月）",
+    "traffic_gb_yuan": "出网（元/GB）",
+    "storage_months": "存储折算月数",
+    "multiplier": "售价倍率（成本 × N）",
+    "yuan_per_credit": "1 积分 = 多少元",
+    "min_credits": "单条最低积分",
+    "max_credits": "单条最高积分",
+    "estimate_chars_per_second": "估算：口播语速（字/秒）",
+    "estimate_render_ratio": "估算：文案机时 ÷ 成片时长",
+    "estimate_edit_ratio": "估算：剪辑机时 ÷ 源片时长",
+    "estimate_overhead_seconds": "估算：每次固定开销（秒）",
+}
+
+
+@admin_app.get("/pricing", response_class=HTMLResponse)
+def pricing_page(request: Request, saved: str = Query("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+
+    desc = pricing.describe()
+    prices = desc["prices"]
+    mode = desc["mode"]
+    observed = pricing.observed()
+    rows = "".join(
+        f"<tr><td>{e(_PRICE_LABELS.get(key, key))}</td>"
+        f"<td class='mono'>{e(key)}</td>"
+        f"<td>{e(prices[key])}</td>"
+        f"<td><input form='price-form' type='number' step='0.01' min='0' name='{e(key)}' value='{e(prices[key])}'></td></tr>"
+        for key in _PRICE_LABELS
+    )
+    examples = pricing.examples()
+    example_rows = "".join(
+        f"<tr><td>{e(row['label'])}</td>"
+        f"<td>{e(row['estimate_credits'])} 积分</td>"
+        f"<td>{e(round(row['estimate_cost_yuan'], 3))} 元 → 售 {e(round(row['estimate_price_yuan'], 2))} 元</td>"
+        f"<td>{e(row['fixed_credits'])} 积分</td></tr>"
+        for row in examples
+    )
+    kind_rows = "".join(
+        f"<tr><td>{e(kind)}</td><td>{e(stat['count'])}</td>"
+        f"<td>{e(stat.get('avg_cost_yuan', 0))} 元</td>"
+        f"<td>{e(stat.get('avg_credits', 0))}</td>"
+        f"<td>{e(stat.get('avg_machine_seconds', 0))} 秒</td>"
+        f"<td>{e(stat['refunded'])} / {e(stat['surcharged'])}</td></tr>"
+        for kind, stat in (observed["by_kind"] or {}).items()
+    ) or "<tr><td colspan='6' class='note'>还没有已结算的任务</td></tr>"
+
+    mode_note = (
+        "<div class='ok'>当前：按实测成本动态定价（提交时预扣，跑完多退少补）</div>"
+        if mode == "dynamic" else
+        "<div class='err'>当前：固定单价（按「积分规则」页里配置的单价扣费，与改造前一致）</div>"
+    )
+    saved_note = '<div class="ok">已保存，立即生效（无需重启服务）</div>' if saved else ""
+    body = f"""
+<h1>成本定价</h1>
+<div class="sub">售价 = 实测成本 × 倍率；1 积分 = ¥{e(prices['yuan_per_credit'])}；积分向上取整并夹在
+[{e(prices['min_credits'])}, {e(prices['max_credits'])}] 之间</div>
+{saved_note}{mode_note}
+
+<div class="card" style="margin-bottom:18px">
+<div class="note" style="margin-bottom:10px">计费口径：{' '.join(e(v) for v in desc['items'].values())}</div>
+<div class="row">
+<form class="inline" method="post" action="/admin/pricing/mode">
+<select name="mode">
+<option value="dynamic" {'selected' if mode == 'dynamic' else ''}>按实测成本动态定价（推荐）</option>
+<option value="credit" {'selected' if mode == 'credit' else ''}>固定单价（回滚用，等同改造前）</option>
+</select><button class="primary" type="submit">切换计费模式</button></form>
+</div>
+<div class="note">{e(desc['note'])}</div>
+</div>
+
+<h2>单价与口径</h2>
+<form id="price-form" method="post" action="/admin/pricing/save">
+<table><thead><tr><th>项目</th><th>配置键</th><th>当前值</th><th>修改</th></tr></thead>
+<tbody>{rows}</tbody></table>
+<div class="row" style="margin-top:12px"><button class="primary" type="submit">保存全部单价</button>
+<a class="note" href="/admin/pricing">放弃修改</a></div>
+</form>
+
+<h2>改价前后对比（估算值）</h2>
+<table><thead><tr><th>典型任务</th><th>动态定价（估算）</th><th>其中成本</th><th>原固定单价</th></tr></thead>
+<tbody>{example_rows}</tbody></table>
+<div class="note">固定单价取自「积分规则」页的默认单价；动态定价是按字数/片长的估算，实际以结算为准。</div>
+
+<h2>实测对账（最近 {e(observed['settled_tasks'])} 条已结算任务）</h2>
+<table><thead><tr><th>类型</th><th>任务数</th><th>平均成本</th><th>平均积分</th><th>平均机时</th><th>退 / 补（积分）</th></tr></thead>
+<tbody>{kind_rows}</tbody></table>
+<div class="note">实测机时 ÷ 成片时长 = {e(observed['observed_render_ratio'] if observed['observed_render_ratio'] is not None else '—')}
+（当前估算配置 {e(observed['configured_render_ratio'])}）——差得远就说明估算要重新校准。</div>
+"""
+    return _page("成本定价", body, admin, "pricing")
+
+
+@admin_app.post("/pricing/mode")
+def save_pricing_mode(request: Request, mode: str = Form("dynamic")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    try:
+        value = pricing.set_mode(mode)
+    except ValueError as e:
+        return _redirect(f"/admin/pricing?error={quote(str(e))}")
+    _audit(admin, "set_pricing_mode", pricing.SETTING_MODE, value)
+    return _redirect("/admin/pricing?saved=1")
+
+
+@admin_app.post("/pricing/save")
+async def save_prices(request: Request):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    form = await request.form()
+    changed = []
+    for key in _PRICE_LABELS:
+        if key not in form:
+            continue
+        raw = str(form.get(key) or "").strip()
+        if raw == "":
+            continue
+        try:
+            value = pricing.set_price(key, raw)
+        except ValueError as e:
+            return _redirect(f"/admin/pricing?error={quote(str(e))}")
+        changed.append(f"{key}={value}")
+    _audit(admin, "set_prices", "price.*", ", ".join(changed) or "no change")
+    return _redirect("/admin/pricing?saved=1")
 
 
 @admin_app.post("/credits/mode")

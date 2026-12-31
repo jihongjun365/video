@@ -10,6 +10,7 @@ from .. import (
     credit_rules,
     db,
     pipeline,
+    pricing,
 )
 from ..deps import get_current_user
 from ..schemas import (
@@ -152,7 +153,7 @@ async def talking_head_render(
 
     try:
         talking_head_service.require_ready()
-        talking_head_service.probe_source(source_file)
+        info = talking_head_service.probe_source(source_file)
     except talking_head_service.CapabilityError as e:
         raise HTTPException(status_code=503, detail=str(e))
     except talking_head_service.SourceError as e:
@@ -163,9 +164,20 @@ async def talking_head_render(
         raise HTTPException(status_code=429, detail="当前生成队列已满，请稍后再试（避免单机渲染过载）")
     _ensure_user_quota(current_user["id"], 1)
 
-    cost = credit_rules.cost_for("talking_head", None)
+    # 动态定价：按源片时长 + 体积估算（剪辑成本随片长线性增长，和文案生成的计价维度不同）
+    fixed_cost = credit_rules.cost_for("talking_head", None)
+    cost, pricing_estimate = pricing.credits_for_submit(
+        "talking_head", fixed_cost,
+        duration_ms=int(info.get("duration_ms") or 0),
+        source_bytes=int(meta.get("bytes") or 0),
+    )
     if not db.deduct_credit(current_user["id"], cost):
-        raise HTTPException(status_code=402, detail=f"生成额度不足：一键剪辑每条需要 {cost} 积分，请充值后再试")
+        detail = (
+            f"生成额度不足：按成本估算这条 {int(info.get('duration_ms') or 0) / 1000:.0f} 秒原片需要 {cost} 积分，请充值后再试"
+            if pricing_estimate else
+            f"生成额度不足：一键剪辑每条需要 {cost} 积分，请充值后再试"
+        )
+        raise HTTPException(status_code=402, detail=detail)
 
     task_id = pipeline.create_task()
     db.record_generation_task(
@@ -182,7 +194,10 @@ async def talking_head_render(
         "options": {**resolved, "fillers": req.fillers},
         "burn_subtitles": req.burn_subtitles,
     })
-    return GenerateResponse(task_id=task_id, credits_used=cost)
+    return GenerateResponse(
+        task_id=task_id, credits_used=cost,
+        credits_estimated=pricing_estimate is not None, pricing=pricing_estimate,
+    )
 
 
 @router.delete("/api/talking_head/source/{source_id}")

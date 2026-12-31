@@ -102,7 +102,8 @@ def init_db() -> None:
                 updated_at REAL NOT NULL,
                 payload_json TEXT,
                 claimed_by TEXT,
-                stage TEXT
+                stage TEXT,
+                usage_json TEXT
             )
         """)
         conn.execute("""
@@ -140,7 +141,9 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE generation_tasks ADD COLUMN {col} {col_def}")
 
         state_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_states)").fetchall()}
-        for col, col_def in (("payload_json", "TEXT"), ("claimed_by", "TEXT"), ("stage", "TEXT")):
+        for col, col_def in (
+            ("payload_json", "TEXT"), ("claimed_by", "TEXT"), ("stage", "TEXT"), ("usage_json", "TEXT"),
+        ):
             if col not in state_cols:
                 conn.execute(f"ALTER TABLE task_states ADD COLUMN {col} {col_def}")
 
@@ -246,12 +249,15 @@ def update_task_state(task_id: str, **fields) -> None:
     """只更新允许的字段，qc 字典序列化为 JSON"""
     # stage：给用户看的"现在做到哪一步"（检测气口 / 识别字幕 / 裁剪合成 / 质检），
     # 长视频一剪就是几十秒，只给 pending/running 两个状态等于让人盯着一动不动
-    allowed = {"status", "video_path", "error", "qc", "is_real_tts", "content_source", "tts_provider", "stage"}
-    items = {("qc_json" if k == "qc" else k): v for k, v in fields.items() if k in allowed}
+    allowed = {
+        "status", "video_path", "error", "qc", "is_real_tts", "content_source", "tts_provider", "stage", "usage",
+    }
+    items = {("qc_json" if k == "qc" else "usage_json" if k == "usage" else k): v for k, v in fields.items() if k in allowed}
     if not items:
         return
-    if "qc_json" in items and isinstance(items["qc_json"], dict):
-        items["qc_json"] = json.dumps(items["qc_json"], ensure_ascii=False)
+    for json_col in ("qc_json", "usage_json"):
+        if json_col in items and isinstance(items[json_col], dict):
+            items[json_col] = json.dumps(items[json_col], ensure_ascii=False)
     if "is_real_tts" in items and isinstance(items["is_real_tts"], bool):
         items["is_real_tts"] = int(items["is_real_tts"])
     items["updated_at"] = time.time()
@@ -267,6 +273,12 @@ def get_task_state(task_id: str) -> dict | None:
         return None
     data = dict(row)
     data.pop("updated_at", None)
+    if data.get("usage_json"):
+        try:
+            data["usage"] = json.loads(data["usage_json"])
+        except ValueError:
+            data["usage"] = None
+    data.pop("usage_json", None)
     if "qc_json" in data:
         raw_qc = data.pop("qc_json")
         try:
@@ -760,6 +772,24 @@ def admin_stats() -> dict:
         "total_revenue_cents": paid_orders["total"],
         "pending_order_count": pending_orders,
     }
+
+
+def recent_usage(limit: int = 500) -> list[dict]:
+    """最近 N 条带用量记录的任务（动态定价对账/成本统计用）"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT task_id, usage_json FROM task_states WHERE usage_json IS NOT NULL "
+            "ORDER BY updated_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    out = []
+    for row in rows:
+        try:
+            usage = json.loads(row["usage_json"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(usage, dict):
+            out.append({"task_id": row["task_id"], **usage})
+    return out
 
 
 def get_user_latest_paid_package(user_id: str) -> str | None:

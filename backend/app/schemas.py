@@ -20,6 +20,8 @@ class GenerateRequest(BaseModel):
 class GenerateResponse(BaseModel):
     task_id: str
     credits_used: int = 1
+    credits_estimated: bool = False          # True = 动态定价的预扣，跑完会按实测多退少补
+    pricing: Optional[dict] = None           # 预扣明细（成本分项 / 售价 / 换算说明）
 
 
 class BatchGenerateRequest(BaseModel):
@@ -37,6 +39,8 @@ class BatchGenerateResponse(BaseModel):
     task_ids: list[str]
     credits_used: int
     rejected: list[dict]  # [{"index": 0, "reason": "..."}]，未通过审核或格式错误的条目
+    credits_estimated: bool = False
+    pricing: Optional[dict] = None
 
 
 class TaskStatus(BaseModel):
@@ -49,6 +53,7 @@ class TaskStatus(BaseModel):
     tts_provider: Optional[str] = None
     content_source: Optional[str] = None  # "llm" 或 "heuristic"，仅 hyperframes_explainer 风格会返回
     stage: Optional[str] = None  # 进行中的阶段（检测气口/识别字幕/裁剪合成/质检），结束为 None
+    billing: Optional[dict] = None  # 动态定价账单：预扣/实际/退补/成本分项（见 pricing.settle_task）
     mode_id: Optional[str] = None
     template_id: Optional[str] = None
     ai_disclosure: bool = True  # 导出文件默认带显式+隐式AI标识（见 ai_disclosure.py）
@@ -134,6 +139,26 @@ class AdminStats(BaseModel):
     paid_order_count: int
     total_revenue_cents: int
     pending_order_count: int
+
+
+class AdminStatsResponse(AdminStats):
+    """管理端统计 + 当前定价口径与实测成本对账（动态定价，第 16 轮）"""
+    pricing: Optional[dict] = None
+    cost_observed: Optional[dict] = None
+
+
+class PriceQuoteRequest(BaseModel):
+    """下单前试算：给前端显示"预计扣多少积分"（只回积分，不回单价/成本明细）"""
+    kind: Literal["text", "talking_head"] = "text"
+    text: str = ""
+    duration_ms: int = 0
+
+
+class PriceQuoteResponse(BaseModel):
+    credits: int
+    credits_estimated: bool
+    mode: str
+    note: str
 
 
 class UserUsageStats(BaseModel):

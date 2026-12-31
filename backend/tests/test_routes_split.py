@@ -33,7 +33,7 @@ from app import main as app_main  # noqa: E402
 
 ROUTERS_DIR = os.path.join(BACKEND_DIR, "app", "routers")
 
-# 拆分前后逐条比对过的路由快照（39 条）。改动接口时请同步更新这里——
+# 拆分前后逐条比对过的路由快照（拆分时 39 条；第 16 轮动态定价新增 /api/pricing/quote → 40 条）。改动接口时请同步更新这里——
 # 这条断言的作用不是"锁死 API"，而是让任何意外增删都在评审里显形。
 EXPECTED_ROUTES = [
     ("DELETE", "/api/talking_head/source/{source_id}", "talking_head_delete_source"),
@@ -66,6 +66,7 @@ EXPECTED_ROUTES = [
     ("POST", "/api/orders", "create_order"),
     ("POST", "/api/orders/{order_id}/mock_pay", "mock_pay_order"),
     ("POST", "/api/payment/alipay/notify", "alipay_notify"),
+    ("POST", "/api/pricing/quote", "price_quote"),
     ("POST", "/api/redeem", "redeem"),
     ("POST", "/api/scripts/generate", "generate_scripts"),
     ("POST", "/api/scripts/import", "import_scripts"),
@@ -111,7 +112,7 @@ class RouteTableTests(unittest.TestCase):
             1 for r in app_main.app.routes
             if isinstance(r, APIRoute) and r.path.startswith("/api")
         )
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 40)
 
     def test_routes_live_in_expected_modules(self):
         """路由只允许出现在 main.py 或 app/routers/*（回归：别再往 main.py 里加路由）"""

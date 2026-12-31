@@ -36,6 +36,8 @@ export default function Workspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [email, setEmail] = useState(initialEmail);
   const [credits, setCredits] = useState(initialCredits);
+  // 动态定价：提交前试算这条大概扣多少积分（后端 /api/pricing/quote，只回积分不回单价）
+  const [quote, setQuote] = useState<{ credits: number; estimated: boolean; note: string } | null>(null);
   const [view, setView] = useState<"create" | "talking_head" | "factory" | "tasks">("create");
   const [topUpOpen, setTopUpOpen] = useState(false);
 
@@ -88,6 +90,45 @@ export default function Workspace({
       .catch((e: any) => setLoadError(`加载工作台配置失败：${e.message}`));
     refreshHistory();
   }, [authHeaders, refreshHistory]);
+
+  // 动态定价试算：文案改了 500ms 后再问后端要预估积分（防抖，避免每个键都打一次接口）
+  useEffect(() => {
+    const payload = batchMode
+      ? text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10)
+      : text.trim() ? [text.trim()] : [];
+    if (!payload.length) {
+      setQuote(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        let total = 0;
+        let estimated = false;
+        let note = "";
+        for (const t of payload) {
+          const q = await apiFetch<{ credits: number; credits_estimated: boolean; note: string }>(
+            "/api/pricing/quote",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...authHeaders },
+              body: JSON.stringify({ kind: "text", text: t }),
+            }
+          );
+          total += q.credits;
+          estimated = estimated || q.credits_estimated;
+          note = q.note;
+        }
+        if (!cancelled) setQuote({ credits: total, estimated, note });
+      } catch {
+        if (!cancelled) setQuote(null); // 试算失败不影响正常提交，只是不显示预估
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [text, batchMode, authHeaders]);
 
   // 轮询进行中的任务，完成后自动刷新历史
   useEffect(() => {
@@ -173,7 +214,8 @@ export default function Workspace({
       setError("请先填写文案");
       return;
     }
-    const cost = batchMode ? lines.length : 1;
+    // 动态定价下真实扣费是后端按篇幅估算的，"条数"只是下限；用试算值做余额预检
+    const cost = quote?.credits ?? (batchMode ? lines.length : 1);
     if (credits < cost) {
       setTopUpOpen(true);
       return;
@@ -191,7 +233,7 @@ export default function Workspace({
     };
     try {
       if (batchMode) {
-        const res = await apiFetch<{ task_ids: string[]; credits_used: number; rejected: { index: number; reason: string }[] }>(
+        const res = await apiFetch<{ task_ids: string[]; credits_used: number; credits_estimated?: boolean; rejected: { index: number; reason: string }[] }>(
           "/api/generate/batch",
           {
             method: "POST",
@@ -208,14 +250,18 @@ export default function Workspace({
           })),
           ...prev,
         ]);
-        setToast(`已提交 ${res.task_ids.length} 条任务${res.rejected.length ? `，${res.rejected.length} 条未通过` : ""}`);
+        setToast(`已提交 ${res.task_ids.length} 条任务${res.rejected.length ? `，${res.rejected.length} 条未通过` : ""}`
+          + (res.credits_estimated ? `；预扣 ${res.credits_used} 积分，跑完多退少补` : ""));
       } else {
-        const res = await apiFetch<{ task_id: string; credits_used: number }>("/api/generate", {
+        const res = await apiFetch<{ task_id: string; credits_used: number; credits_estimated?: boolean }>("/api/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({ ...payload, text: text.trim() }),
         });
         setCredits((c) => Math.max(0, c - res.credits_used));
+        if (res.credits_estimated) {
+          setToast(`已提交，预扣 ${res.credits_used} 积分；跑完按实测用量多退少补`);
+        }
         setActiveIds((ids) => [...ids, res.task_id]);
         setTasks((prev) => [{
           task_id: res.task_id, text: text.trim(), style_id: styleId, mode_id: modeId,
@@ -231,7 +277,8 @@ export default function Workspace({
     }
   }
 
-  const cost = batchMode ? text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10).length : 1;
+  const lineCount = batchMode ? text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10).length : 1;
+  const cost = quote?.credits ?? lineCount;
   const activeCount = tasks.filter((t) => t.status === "pending" || t.status === "running").length;
   const system = data?.system;
 
@@ -383,8 +430,14 @@ export default function Workspace({
                 disabled={submitting || cost === 0}
                 onClick={handleGenerate}
               >
-                {submitting ? "提交中..." : credits < cost ? "额度不足，点此充值" : `生成视频 · 消耗 ${cost} 次额度`}
+                {submitting ? "提交中..." : credits < cost ? "额度不足，点此充值" : `生成视频 · 预计 ${cost} 次额度`}
               </button>
+              {quote && (
+                <p className="muted-xs" style={{ marginTop: 6 }}>
+                  {lineCount > 1 ? `本次 ${lineCount} 条合计预计 ${quote.credits} 积分。` : ""}
+                  {quote.note}
+                </p>
+              )}
             </section>
 
             <TaskCenter tasks={tasks.slice(0, 3)} onRefresh={refreshHistory} />

@@ -17,6 +17,7 @@ from .. import (
     db,
     media_auth,
     pipeline,
+    pricing,
     quota_rules,
     templates,
     text_layout,
@@ -129,12 +130,17 @@ async def generate(
     await _moderate_or_raise(req.text)
 
     # 积分单价由运营在管理端配置（模式 > 风格 > 默认），见 credit_rules.py
-    cost = credit_rules.cost_for(style_id, mode_id)
+    # 动态定价（pricing.mode=dynamic）时按估算预扣，跑完按实测多退少补；
+    # 退回到固定单价模式时这一段与改造前完全一致（cost = 旧规则单价）。
+    fixed_cost = credit_rules.cost_for(style_id, mode_id)
+    cost, pricing_estimate = pricing.credits_for_submit("text", fixed_cost, text=req.text)
     if not db.deduct_credit(current_user["id"], cost):
-        raise HTTPException(
-            status_code=402,
-            detail=f"生成额度不足：该风格每条需要 {cost} 积分，请充值后再试",
+        detail = (
+            f"生成额度不足：按成本估算这条需要 {cost} 积分，请充值后再试"
+            if pricing_estimate else
+            f"生成额度不足：该风格每条需要 {cost} 积分，请充值后再试"
         )
+        raise HTTPException(status_code=402, detail=detail)
 
     task_id = pipeline.create_task()
     db.record_generation_task(
@@ -146,7 +152,10 @@ async def generate(
         "speech_rate": req.speech_rate, "scene_media_ids": req.scene_media_ids,
         "mode_id": mode_id, "template_id": req.template_id, "credits_used": cost,
     })
-    return GenerateResponse(task_id=task_id, credits_used=cost)
+    return GenerateResponse(
+        task_id=task_id, credits_used=cost,
+        credits_estimated=pricing_estimate is not None, pricing=pricing_estimate,
+    )
 
 
 @router.post("/api/generate/batch", response_model=BatchGenerateResponse)
@@ -185,32 +194,48 @@ async def generate_batch(
         return BatchGenerateResponse(task_ids=[], credits_used=0, rejected=rejected)
 
     count = len(accepted)
-    unit_cost = credit_rules.cost_for(style_id, mode_id)
-    total_cost = unit_cost * count
+    fixed_unit_cost = credit_rules.cost_for(style_id, mode_id)
+    # 动态定价下每条的预扣可能不同（文案字数不一样），所以逐条算、分别记在各自任务上，
+    # 否则跑完结算时「多退少补」会拿平均值去对真实成本，谁也说不清为什么退了 1 个积分。
+    unit_costs: dict[int, int] = {}
+    estimates: list[dict] = []
+    for idx, value in accepted:
+        unit_cost, estimate = pricing.credits_for_submit("text", fixed_unit_cost, text=value)
+        unit_costs[idx] = unit_cost
+        if estimate:
+            estimates.append({"index": idx, **estimate})
+    total_cost = sum(unit_costs.values())
     if not db.deduct_credit(current_user["id"], total_cost):
-        raise HTTPException(
-            status_code=402,
-            detail=f"额度不足：该风格每条 {unit_cost} 积分，本次 {count} 条共需 {total_cost} 积分，当前余额不够",
+        detail = (
+            f"额度不足：按成本估算本次 {count} 条共需 {total_cost} 积分，当前余额不够"
+            if estimates else
+            f"额度不足：该风格每条 {fixed_unit_cost} 积分，本次 {count} 条共需 {total_cost} 积分，当前余额不够"
         )
+        raise HTTPException(status_code=402, detail=detail)
 
     task_ids: list[str] = []
     try:
         for idx, value in accepted:
             task_id = pipeline.create_task()
+            item_cost = unit_costs[idx]
             db.record_generation_task(
-                task_id, current_user["id"], value, style_id, mode_id, req.template_id, credits_used=unit_cost
+                task_id, current_user["id"], value, style_id, mode_id, req.template_id, credits_used=item_cost
             )
             task_ids.append(task_id)
             _dispatch_render(background_tasks, {
                 "task_id": task_id, "text": value, "style_id": style_id, "voice": req.voice,
                 "user_id": current_user["id"], "portrait_id": req.portrait_id,
                 "speech_rate": req.speech_rate, "scene_media_ids": req.scene_media_ids,
-                "mode_id": mode_id, "template_id": req.template_id, "credits_used": unit_cost,
+                "mode_id": mode_id, "template_id": req.template_id, "credits_used": item_cost,
             })
     except Exception:
         db.refund_credit(current_user["id"], total_cost)
         raise
-    return BatchGenerateResponse(task_ids=task_ids, credits_used=total_cost, rejected=rejected)
+    return BatchGenerateResponse(
+        task_ids=task_ids, credits_used=total_cost, rejected=rejected,
+        credits_estimated=bool(estimates),
+        pricing={"per_task": estimates, "total_credits": total_cost} if estimates else None,
+    )
 
 
 @router.get("/api/tasks/{task_id}", response_model=TaskStatus)
@@ -245,6 +270,8 @@ def get_task(task_id: str, current_user: dict = Depends(get_current_user)):
         stage=task.get("stage"),
         mode_id=generation.get("mode_id"),
         template_id=generation.get("template_id"),
+        # 动态定价账单：预扣多少、实际多少、退了/补了多少、钱花在哪（前端直接展示，不用再猜）
+        billing=(task.get("usage") or {}).get("settlement"),
     )
 
 
