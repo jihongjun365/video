@@ -223,15 +223,32 @@ def get_generation_task(task_id: str) -> dict | None:
 
 
 def list_user_tasks(user_id: str, limit: int = 20) -> list[dict]:
-    """历史记录联查持久化任务状态，重启后仍能知道 done/failed"""
+    """
+    历史记录联查持久化任务状态，重启后仍能知道 done/failed。
+
+    顺带把动态定价的账单（`usage_json.settlement`）一起带出来：用户在历史列表里
+    最常问的就是"这条到底扣了几分"，不该还要点进任务详情才看得到。
+    """
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT g.*, s.status, s.error FROM generation_tasks g "
+            "SELECT g.*, s.status, s.error, s.usage_json FROM generation_tasks g "
             "LEFT JOIN task_states s ON g.task_id = s.task_id "
             "WHERE g.user_id = ? ORDER BY g.created_at DESC LIMIT ?",
             (user_id, limit),
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for row in rows:
+        data = dict(row)
+        raw = data.pop("usage_json", None)
+        billing = None
+        if raw:
+            try:
+                billing = (json.loads(raw) or {}).get("settlement")
+            except ValueError:
+                billing = None
+        data["billing"] = billing if isinstance(billing, dict) else None
+        out.append(data)
+    return out
 
 
 # ---------------- 持久化任务状态（取代内存字典） ----------------

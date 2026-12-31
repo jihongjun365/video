@@ -323,6 +323,7 @@ def get_history(limit: int = Query(20, ge=1, le=200), current_user: dict = Depen
             "error": t.get("error"),
             "created_at": t["created_at"],
             "video_url": video_url,
+            "billing": t.get("billing"),   # 动态定价账单（预扣/实扣/退补），见 pricing.settle_task
         })
     return {"history": results}
 

@@ -283,6 +283,46 @@ class SettleReentryTests(unittest.TestCase):
                          "重入时不能把 usage 覆盖掉导致再退一次")
 
 
+class HistoryBillingTests(unittest.TestCase):
+    """历史列表也要带账单：用户最常问「这条扣了几分」"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db_patch = mock.patch.object(db, "DB_PATH", os.path.join(self.tmp, "test.db"))
+        self.db_patch.start()
+        db.init_db()
+        db.set_setting("pricing.mode", "dynamic")
+        self.user = db.create_user("history-billing@test.com", auth.hash_password(PASSWORD))
+        db.admin_set_credits(self.user["id"], 95)
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.db_patch.stop()
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_history_exposes_billing_after_settlement(self):
+        task_id = pipeline.create_task()
+        db.record_generation_task(task_id, self.user["id"], "文案", "card_host", credits_used=5)
+        pricing.settle_task(task_id, self.user["id"], 5,
+                           {"kind": "text", "machine_seconds": 0, "tts_chars": 200, "output_bytes": 0})
+        token = auth.create_token(self.user["id"], "history-billing@test.com")
+        res = self.client.get("/api/history", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(res.status_code, 200, res.text)
+        item = next(h for h in res.json()["history"] if h["task_id"] == task_id)
+        self.assertEqual(item["billing"]["charged"], 5)
+        self.assertEqual(item["billing"]["credits"], 2)
+        self.assertEqual(item["billing"]["refunded"], 3)
+
+    def test_history_billing_is_null_without_settlement(self):
+        task_id = pipeline.create_task()
+        db.record_generation_task(task_id, self.user["id"], "文案", "card_host", credits_used=1)
+        token = auth.create_token(self.user["id"], "history-billing@test.com")
+        item = next(h for h in self.client.get("/api/history", headers={"Authorization": f"Bearer {token}"}).json()["history"]
+                    if h["task_id"] == task_id)
+        self.assertIsNone(item["billing"])
+
+
 class PipelineUsageTests(unittest.TestCase):
     """用量记录本身：机时、字数、体积都要是实测值"""
 
