@@ -90,6 +90,9 @@ def get_current_user(authorization: str = Header(None)) -> dict:
     user = db.get_user_by_id(payload["user_id"])
     if not user:
         raise HTTPException(status_code=401, detail="用户不存在")
+    if db.is_user_banned(user):
+        # 封禁要能立即生效：已签发的令牌在过期前也一并拒绝
+        raise HTTPException(status_code=403, detail="账号已被封禁，如有疑问请联系客服")
     return user
 
 
@@ -122,6 +125,8 @@ def login(req: LoginRequest):
     user = db.get_user_by_email(req.email)
     if not user or not auth.verify_password(req.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="邮箱或密码不正确")
+    if db.is_user_banned(user):
+        raise HTTPException(status_code=403, detail="账号已被封禁，如有疑问请联系客服")
     token = auth.create_token(user["id"], user["email"])
     return AuthResponse(access_token=token, email=user["email"], credits=user["credits"])
 

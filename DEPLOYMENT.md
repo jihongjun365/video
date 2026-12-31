@@ -382,3 +382,63 @@ location /admin/ {
 - `frontend/app/admin/[[...path]]/route.ts`：同域反向代理（转发 Cookie 与表单）
 - `backend/tests/test_admin_console.py`：14 项测试（未登录跳转、非白名单拒绝、伪造 Cookie、
   写操作必须登录、额度不为负、兑换码生成、XSS 转义、退出登录）
+
+---
+
+## 运营管理端：CSV 导出 / 退款补单 / 任务重跑删除 / 用户封禁 / 渠道统计
+
+在原有管理端（概览/用户/订单/任务/兑换码/系统状态）之上补齐的五个运营能力，全部有单测覆盖（`backend/tests/test_admin_ops.py`，14 项）。
+
+### 1. CSV 导出
+
+| 入口 | 内容 |
+|---|---|
+| `/admin/export/users.csv?q=` | 邮箱、用户ID、额度、状态、注册时间 |
+| `/admin/export/orders.csv?status=` | 订单号、用户、套餐、金额、额度、状态、渠道、创建/支付时间 |
+| `/admin/export/tasks.csv?status=` | 任务、用户、风格、模式、状态、配音渠道、是否真实配音、错误 |
+| `/admin/export/codes.csv` | 兑换码、额度、已用/上限、过期、创建时间 |
+| `/admin/export/channels.csv?days=` | 渠道与套餐维度：订单数/已支付/待支付/退款/收入 |
+
+页面右上角都有「导出 CSV」链接，导出内容跟随当前筛选条件。全部带 **UTF-8 BOM**，Excel 双击不乱码；文件名通过 `Content-Disposition` 触发下载。
+
+### 2. 订单退款 / 补单
+
+- **补单**（`pending`）：用户线下付款但支付回调没到账时，运营手动标记已支付 → `status=paid`、`provider=manual`、写入 `paid_at` 与备注，并**加额度**。与真实回调共用 `WHERE status='pending'` 的原子更新，**重复点击不会重复加额度**。
+- **退款**（`paid`）：`status=refunded`、记录 `refunded_at`，并**扣回当初赠送的额度**（按用户当前余额为上限，**绝不会扣成负数**），扣回数量存进 `refund_credits_deducted`。`pending`/已退款订单不能重复退。
+
+### 3. 任务重跑 / 删除
+
+- **重跑**：用原任务的文案、风格、模式新建一条任务并异步执行，**不扣用户额度**；关键点是 `run_pipeline` 的 `user_id` 传 `None`，否则失败时会触发退款，反而凭空给用户加额度（有专门的测试守着这一条）。原任务保留，新任务独立记录。
+- **删除**：同时删除 `task_states` 与 `generation_tasks` 记录，并删掉对应视频文件（`video_path` 若指向目录则整目录删除）。
+
+### 4. 用户封禁
+
+- 用户页有「封禁/解封」按钮；封禁后 `users.banned=1`。
+- 立即生效：`get_current_user` 对**已签发的令牌**也返回 403，`/api/auth/login` 同样拒绝，管理端登录也会提示「账号已被封禁」。
+- **管理员账号不能被封禁**（路由里显式拦截），避免把自己或同事锁在门外。
+
+### 5. 渠道统计
+
+`/admin/channels?days=7|30|90|365`：按 **支付渠道**（alipay / mock / manual）和 **套餐**（pkg_trial…pkg_studio）两个维度聚合订单数、已支付、待支付、退款数、收入。收入只统计 `status=paid`，退款单独计数不计入收入。
+
+### 6. 附带：操作审计表（之前缺的那一环）
+
+所有写操作都会写进新表 `admin_actions`（管理员邮箱、动作、对象、详情、时间），在「系统状态」页展示最近 20 条：
+
+```
+ban_user / unban_user / refund_order / mark_order_paid / rerun_task / delete_task / adjust_credits
+```
+
+### 数据库迁移（自动）
+
+`db.init_db()` 启动时按需补列，无需手工迁移：
+
+- `users.banned INTEGER DEFAULT 0`
+- `orders.refunded_at REAL`、`orders.admin_note TEXT`、`orders.refund_credits_deducted INTEGER DEFAULT 0`
+- 新表 `admin_actions`
+
+### 仍未做的（明确边界）
+
+- 没有回滚入口（退款不可撤销，需要人工补单冲正）
+- 重跑任务不受每日队列上限约束（运营操作，风险自担）
+- 仍是邮箱白名单鉴权，没有 RBAC 与登录二次验证

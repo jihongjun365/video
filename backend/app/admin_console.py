@@ -14,13 +14,15 @@
 表单改用 SameSite=Lax + 成功后 303 重定向，能挡住跨站表单提交，但**没有独立 CSRF token**。
 正式商业化、团队多人运维时，建议补审计表和角色权限。
 """
+import csv
 import html
+import io
 import os
 import secrets
 import time
 
-from fastapi import FastAPI, Form, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from . import auth, content_moderation, db, tts
 
@@ -131,14 +133,36 @@ border-radius:18px;padding:26px}
 .login input{width:100%;margin-bottom:12px}
 .login button{width:100%;padding:11px}
 .pager{display:flex;gap:10px;margin-top:14px;color:var(--muted);font-size:12px;align-items:center}
+button.danger{background:transparent;border-color:rgba(255,123,114,.5);color:var(--danger)}
+button.small{padding:5px 9px;font-size:12px;border-radius:8px}
+td.actions{white-space:nowrap}
+td.actions form{display:inline-block;margin-right:6px}
+.export{font-size:12px;color:var(--muted);margin-left:auto}
 """
+
+
+def _csv(filename: str, header: list[str], rows: list[list]) -> Response:
+    """导出 CSV：带 UTF-8 BOM，Excel 直接打开不乱码"""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(header)
+    writer.writerows(rows)
+    return Response(
+        content="\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _audit(admin: dict, action: str, target: str, detail: str = "") -> None:
+    db.log_admin_action(admin["email"], action, target, detail)
 
 
 def _page(title: str, body: str, admin: dict | None = None, active: str = "") -> HTMLResponse:
     nav = ""
     if admin:
         items = [("", "概览"), ("users", "用户"), ("orders", "订单"), ("tasks", "任务"),
-                 ("redeem", "兑换码"), ("system", "系统状态")]
+                 ("channels", "渠道"), ("redeem", "兑换码"), ("system", "系统状态")]
         links = "".join(
             f'<a href="/admin/{path}" class="{"on" if active == path else ""}">{label}</a>'
             for path, label in items
@@ -197,6 +221,8 @@ def login_submit(request: Request, email: str = Form(""), password: str = Form("
     user = db.get_user_by_email(email)
     if not user or not auth.verify_password(password, user["password_hash"]):
         return _login_page("邮箱或密码不正确", email)
+    if db.is_user_banned(user):
+        return _login_page("该账号已被封禁，无法登录", email)
     if email not in _admin_emails():
         return _login_page("该账号不是管理员（邮箱不在 ADMIN_EMAILS 白名单中）", email)
     token = auth.create_token(user["id"], user["email"])
@@ -296,22 +322,37 @@ def users_page(request: Request, q: str = Query(""), page: int = Query(1, ge=1))
         return _redirect("/admin/login")
     offset = (page - 1) * PAGE_SIZE
     rows, total = db.admin_list_users(PAGE_SIZE, offset, q.strip())
-    body_rows = "".join(
-        f"<tr><td>{e(u['email'])}</td><td class='mono'>{e(u['id'])}</td>"
-        f"<td>{e(u['credits'])}</td><td>{fmt_time(u['created_at'])}</td>"
-        f"<td><form class='inline' method='post' action='/admin/users/{e(u['id'])}/credits'>"
-        f"<input type='number' name='delta' value='10' step='1'>"
-        f"<input type='text' name='note' placeholder='备注(选填)' style='width:120px'>"
-        f"<button class='primary' type='submit'>调整额度</button></form></td></tr>"
-        for u in rows
-    ) or "<tr><td colspan='5' class='note'>没有匹配的用户</td></tr>"
+    def user_row(u):
+        banned = bool(u.get("banned"))
+        state = "<span class='pill failed'>已封禁</span>" if banned else "<span class='pill done'>正常</span>"
+        act = "unban" if banned else "ban"
+        label = "解封" if banned else "封禁"
+        confirm = "确认解封该账号？" if banned else "确认封禁该账号？登录与已签发令牌都会失效"
+        btn_class = "ghost" if banned else "danger"
+        return (
+            f"<tr><td>{e(u['email'])}</td><td class='mono'>{e(u['id'])}</td>"
+            f"<td>{e(u['credits'])}</td><td>{state}</td><td>{fmt_time(u['created_at'])}</td>"
+            f"<td class='actions'>"
+            f"<form method='post' action='/admin/users/{e(u['id'])}/credits'>"
+            f"<input type='number' name='delta' value='10' step='1'>"
+            f"<button class='primary small' type='submit'>调整额度</button></form>"
+            f"<form method='post' action='/admin/users/{e(u['id'])}/{act}' "
+            f"onsubmit='return confirm(\"{confirm}\")'>"
+            f"<button class='{btn_class} small' type='submit'>{label}</button></form>"
+            f"</td></tr>"
+        )
+
+    body_rows = "".join(user_row(u) for u in rows) or (
+        "<tr><td colspan='6' class='note'>没有匹配的用户</td></tr>"
+    )
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     body = f"""
 <h1>用户</h1><div class="sub">共 {total} 个账号，按注册时间倒序</div>
 <div class="row"><form class="inline" method="get" action="/admin/users">
 <input type="text" name="q" placeholder="按邮箱搜索" value="{e(q)}">
-<button type="submit">搜索</button></form></div>
-<table><thead><tr><th>邮箱</th><th>用户ID</th><th>额度</th><th>注册时间</th><th>人工调整</th></tr></thead>
+<button type="submit">搜索</button></form>
+<a class="export" href="/admin/export/users.csv?q={e(q)}">导出 CSV</a></div>
+<table><thead><tr><th>邮箱</th><th>用户ID</th><th>额度</th><th>状态</th><th>注册时间</th><th>操作</th></tr></thead>
 <tbody>{body_rows}</tbody></table>
 <div class="pager">第 {page}/{pages} 页
 {f'<a href="/admin/users?q={e(q)}&page={page-1}">上一页</a>' if page > 1 else ''}
@@ -343,24 +384,38 @@ def orders_page(request: Request, status: str = Query(""), page: int = Query(1, 
         return _redirect("/admin/login")
     offset = (page - 1) * PAGE_SIZE
     rows, total = db.admin_list_orders(PAGE_SIZE, offset, status.strip())
+    def order_actions(o):
+        oid = e(o["id"])
+        if o["status"] == "pending":
+            return (f"<form method='post' action='/admin/orders/{oid}/mark-paid' "
+                    f"onsubmit='return confirm(\"确认该笔订单已线下到账，人工补单？\")'>"
+                    f"<button class='primary small' type='submit'>补单</button></form>")
+        if o["status"] == "paid":
+            return (f"<form method='post' action='/admin/orders/{oid}/refund' "
+                    f"onsubmit='return confirm(\"确认退款？会扣回赠送额度（不会扣成负数）\")'>"
+                    f"<button class='danger small' type='submit'>退款</button></form>")
+        return "<span class='note'>—</span>"
+
     body_rows = "".join(
         f"<tr><td class='mono'>{e(o['id'])}</td><td>{e(o.get('email') or '-')}</td>"
         f"<td>{e(o['package_id'])}</td><td>{fmt_money(o['amount_cents'])}</td>"
         f"<td>{e(o['credits'])}</td>"
         f"<td><span class='pill {e(o['status'])}'>{e(o['status'])}</span></td>"
-        f"<td>{e(o['provider'])}</td><td>{fmt_time(o['created_at'])}</td></tr>"
+        f"<td>{e(o['provider'])}</td><td>{fmt_time(o['created_at'])}</td>"
+        f"<td class='actions'>{order_actions(o)}</td></tr>"
         for o in rows
-    ) or "<tr><td colspan='8' class='note'>暂无订单</td></tr>"
+    ) or "<tr><td colspan='9' class='note'>暂无订单</td></tr>"
     options = "".join(
         f'<option value="{v}" {"selected" if status == v else ""}>{v or "全部"}</option>'
-        for v in ("", "pending", "paid", "failed")
+        for v in ("", "pending", "paid", "refunded", "failed")
     )
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     body = f"""
-<h1>订单</h1><div class="sub">共 {total} 条</div>
+<h1>订单</h1><div class="sub">共 {total} 条 · 补单用于「已线下付款但回调没到账」，退款会扣回赠送额度</div>
 <div class="row"><form class="inline" method="get" action="/admin/orders">
-<select name="status">{options}</select><button type="submit">筛选</button></form></div>
-<table><thead><tr><th>订单号</th><th>用户</th><th>套餐</th><th>金额</th><th>额度</th><th>状态</th><th>渠道</th><th>创建时间</th></tr></thead>
+<select name="status">{options}</select><button type="submit">筛选</button></form>
+<a class="export" href="/admin/export/orders.csv?status={e(status)}">导出 CSV</a></div>
+<table><thead><tr><th>订单号</th><th>用户</th><th>套餐</th><th>金额</th><th>额度</th><th>状态</th><th>渠道</th><th>创建时间</th><th>操作</th></tr></thead>
 <tbody>{body_rows}</tbody></table>
 <div class="pager">第 {page}/{pages} 页</div>
 """
@@ -374,15 +429,32 @@ def tasks_page(request: Request, status: str = Query(""), page: int = Query(1, g
         return _redirect("/admin/login")
     offset = (page - 1) * PAGE_SIZE
     rows, total = db.admin_list_tasks(PAGE_SIZE, offset, status.strip())
-    body_rows = "".join(
-        f"<tr><td class='mono'>{e(t['task_id'])}</td><td>{e(t.get('email') or '-')}</td>"
-        f"<td>{e(t.get('style_id') or '-')}</td>"
-        f"<td><span class='pill {e(t['status'])}'>{e(t['status'])}</span></td>"
-        f"<td>{e(t.get('tts_provider') or '-')}</td>"
-        f"<td class='mono'>{e((t.get('error') or '')[:80])}</td>"
-        f"<td>{fmt_time(t.get('updated_at'))}</td></tr>"
-        for t in rows
-    ) or "<tr><td colspan='7' class='note'>暂无任务</td></tr>"
+    def task_row(t):
+        tid = e(t["task_id"])
+        can_rerun = bool(t.get("text") and t.get("style_id"))
+        rerun = (
+            f"<form method='post' action='/admin/tasks/{tid}/rerun'>"
+            f"<button class='ghost small' type='submit'>重跑</button></form>"
+            if can_rerun else "<span class='note'>不可重跑</span>"
+        )
+        delete = (
+            f"<form method='post' action='/admin/tasks/{tid}/delete' "
+            f"onsubmit='return confirm(\"确认删除该任务记录及其视频文件？不可恢复\")'>"
+            f"<button class='danger small' type='submit'>删除</button></form>"
+        )
+        return (
+            f"<tr><td class='mono'>{tid}</td><td>{e(t.get('email') or '-')}</td>"
+            f"<td>{e(t.get('style_id') or '-')}</td>"
+            f"<td><span class='pill {e(t['status'])}'>{e(t['status'])}</span></td>"
+            f"<td>{e(t.get('tts_provider') or '-')}</td>"
+            f"<td class='mono'>{e((t.get('error') or '')[:70])}</td>"
+            f"<td>{fmt_time(t.get('updated_at'))}</td>"
+            f"<td class='actions'>{rerun}{delete}</td></tr>"
+        )
+
+    body_rows = "".join(task_row(t) for t in rows) or (
+        "<tr><td colspan='8' class='note'>暂无任务</td></tr>"
+    )
     options = "".join(
         f'<option value="{v}" {"selected" if status == v else ""}>{v or "全部"}</option>'
         for v in ("", "queued", "running", "done", "failed")
@@ -391,8 +463,9 @@ def tasks_page(request: Request, status: str = Query(""), page: int = Query(1, g
     body = f"""
 <h1>生成任务</h1><div class="sub">共 {total} 条，按更新时间倒序</div>
 <div class="row"><form class="inline" method="get" action="/admin/tasks">
-<select name="status">{options}</select><button type="submit">筛选</button></form></div>
-<table><thead><tr><th>任务</th><th>用户</th><th>风格</th><th>状态</th><th>配音</th><th>错误</th><th>更新时间</th></tr></thead>
+<select name="status">{options}</select><button type="submit">筛选</button></form>
+<a class="export" href="/admin/export/tasks.csv?status={e(status)}">导出 CSV</a></div>
+<table><thead><tr><th>任务</th><th>用户</th><th>风格</th><th>状态</th><th>配音</th><th>错误</th><th>更新时间</th><th>操作</th></tr></thead>
 <tbody>{body_rows}</tbody></table>
 <div class="pager">第 {page}/{pages} 页</div>
 """
@@ -419,7 +492,7 @@ def redeem_page(request: Request, created: str = Query(""), page: int = Query(1,
         created_note = f'<div class="ok">已生成：{codes}</div>'
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     body = f"""
-<h1>兑换码</h1><div class="sub">共 {total} 个</div>
+<h1>兑换码</h1><div class="sub">共 {total} 个 <a class="export" href="/admin/export/codes.csv">导出 CSV</a></div>
 {created_note}
 <div class="card" style="margin-bottom:16px">
 <form class="inline" method="post" action="/admin/redeem">
@@ -473,6 +546,13 @@ def system_page(request: Request):
     def kv(k, v):
         return f"<tr><td>{e(k)}</td><td class='mono'>{e(v)}</td></tr>"
 
+    audit_rows = "".join(
+        f"<tr><td>{fmt_time(a['created_at'])}</td><td>{e(a['admin_email'])}</td>"
+        f"<td class='mono'>{e(a['action'])}</td><td class='mono'>{e(a['target'])}</td>"
+        f"<td>{e(a['detail'])}</td></tr>"
+        for a in db.list_admin_actions(20)
+    ) or "<tr><td colspan='5' class='note'>还没有运营操作记录</td></tr>"
+
     tts_rows = "".join([
         kv("provider_mode", tts_info["provider_mode"]),
         kv("require_real", tts_info["require_real"]),
@@ -490,12 +570,237 @@ def system_page(request: Request):
     body = f"""
 <h1>系统状态</h1><div class="sub">用于快速判断「为什么没声音 / 为什么审核不过 / 谁能进后台」</div>
 <table><tbody>{tts_rows}</tbody></table>
+
+<h2>最近运营操作（审计）</h2>
+<table><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th></tr></thead>
+<tbody>{audit_rows}</tbody></table>
+<div class="note">所有退款/补单/封禁/删除/重跑都会写进 admin_actions 表，可追溯。</div>
 <div class="note" style="margin-top:14px">
 配音全链路失败时的排查：<code>docker compose exec backend python -c "from app import tts; print(tts.diagnose())"</code>；
 详细步骤见 DEPLOYMENT.md「生成的视频没有声音」一节。
 </div>
 """
     return _page("系统状态", body, admin, "system")
+
+
+# ================= 运营操作：封禁 / 退款 / 补单 / 重跑 / 删除 =================
+
+@admin_app.post("/users/{user_id}/ban")
+def ban_user(request: Request, user_id: str):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    target = db.get_user_by_id(user_id)
+    if target and target["email"] in _admin_emails():
+        print(f"[admin] 拒绝封禁管理员账号 {target['email']}", flush=True)
+        return _redirect("/admin/users")
+    updated = db.set_user_banned(user_id, True)
+    if updated:
+        _audit(admin, "ban_user", user_id, updated["email"])
+    return _redirect("/admin/users")
+
+
+@admin_app.post("/users/{user_id}/unban")
+def unban_user(request: Request, user_id: str):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    updated = db.set_user_banned(user_id, False)
+    if updated:
+        _audit(admin, "unban_user", user_id, updated["email"])
+    return _redirect("/admin/users")
+
+
+@admin_app.post("/orders/{order_id}/refund")
+def refund_order(request: Request, order_id: str):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    result = db.admin_refund_order(order_id)
+    if result:
+        _audit(admin, "refund_order", order_id,
+               f"金额{fmt_money(result['amount_cents'])} 扣回额度{result['credits_deducted']}")
+    return _redirect("/admin/orders")
+
+
+@admin_app.post("/orders/{order_id}/mark-paid")
+def mark_paid_order(request: Request, order_id: str, note: str = Form("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    result = db.admin_mark_order_paid(order_id, note)
+    if result:
+        _audit(admin, "mark_order_paid", order_id, f"补额度{result['credits']} {note}".strip())
+    return _redirect("/admin/orders")
+
+
+@admin_app.post("/tasks/{task_id}/rerun")
+async def rerun_task(request: Request, task_id: str, background: BackgroundTasks):
+    """
+    重跑任务：用原任务的文案/风格/模式新建一条任务并异步执行。
+    不扣用户额度（运营操作），因此 run_pipeline 的 user_id 传 None ——
+    否则失败时会触发退款，反而凭空给用户加额度。
+    """
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+
+    import uuid as _uuid
+
+    from . import pipeline  # 延迟导入，避免与 main 的导入顺序耦合
+
+    source = db.get_generation_task(task_id) or {}
+    if not source.get("text") or not source.get("style_id"):
+        print(f"[admin] 重跑失败：任务 {task_id} 缺少文案/风格", flush=True)
+        return _redirect("/admin/tasks")
+
+    new_id = _uuid.uuid4().hex[:12]
+    db.create_task_state(new_id)
+    db.record_generation_task(
+        new_id, source.get("user_id"), source["text"], source["style_id"],
+        mode_id=source.get("mode_id"), template_id=source.get("template_id"), credits_used=0,
+    )
+    background.add_task(
+        pipeline.run_pipeline,
+        new_id, source["text"], source["style_id"], None,
+        None, None, 1.0, None, source.get("mode_id"), source.get("template_id"),
+    )
+    _audit(admin, "rerun_task", task_id, f"新任务 {new_id}")
+    print(f"[admin] 重跑任务 {task_id} -> {new_id}", flush=True)
+    return _redirect("/admin/tasks")
+
+
+@admin_app.post("/tasks/{task_id}/delete")
+def delete_task(request: Request, task_id: str):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    removed = db.delete_task(task_id)
+    if removed:
+        video_path = removed.get("video_path")
+        if video_path:
+            try:
+                if os.path.isdir(video_path):
+                    import shutil
+
+                    shutil.rmtree(video_path, ignore_errors=True)
+                elif os.path.exists(video_path):
+                    os.remove(video_path)
+            except OSError as exc:
+                print(f"[admin] 删除视频文件失败 {video_path}: {exc}", flush=True)
+        _audit(admin, "delete_task", task_id, video_path or "")
+    return _redirect("/admin/tasks")
+
+
+# ================= 渠道统计 =================
+
+@admin_app.get("/channels", response_class=HTMLResponse)
+def channels_page(request: Request, days: int = Query(30, ge=1, le=365)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    stats = db.admin_channel_stats(days)
+
+    def table(rows, label):
+        trs = "".join(
+            f"<tr><td>{e(r['name'])}</td><td>{e(r['orders'])}</td><td>{e(r['paid'])}</td>"
+            f"<td>{e(r['pending'])}</td><td>{e(r['refunded'])}</td>"
+            f"<td>{fmt_money(r['revenue_cents'])}</td></tr>"
+            for r in rows
+        ) or "<tr><td colspan='6' class='note'>该区间没有订单数据</td></tr>"
+        return (
+            f"<h2>{e(label)}</h2><table><thead><tr><th>名称</th><th>订单数</th><th>已支付</th>"
+            f"<th>待支付</th><th>退款</th><th>收入</th></tr></thead><tbody>{trs}</tbody></table>"
+        )
+
+    body = f"""
+<h1>渠道统计</h1><div class="sub">最近 {days} 天的支付渠道与套餐分布
+<a class="export" href="/admin/export/channels.csv?days={days}">导出 CSV</a></div>
+<div class="row"><form class="inline" method="get" action="/admin/channels">
+<select name="days">
+{''.join(f"<option value='{d}' {'selected' if d == days else ''}>最近 {d} 天</option>" for d in (7, 30, 90, 365))}
+</select><button type="submit">切换</button></form></div>
+{table(stats["by_provider"], "按支付渠道")}
+{table(stats["by_package"], "按套餐")}
+<div class="note">收入只统计 status=paid 的订单；refunded 单独计数，不计入收入。</div>
+"""
+    return _page("渠道统计", body, admin, "channels")
+
+
+# ================= CSV 导出 =================
+
+@admin_app.get("/export/users.csv")
+def export_users(request: Request, q: str = Query("")):
+    if not _current_admin(request):
+        return _redirect("/admin/login")
+    rows, _total = db.admin_list_users(limit=100000, offset=0, query=q.strip())
+    return _csv(
+        "users.csv",
+        ["邮箱", "用户ID", "额度", "状态", "注册时间"],
+        [[u["email"], u["id"], u["credits"], "已封禁" if u.get("banned") else "正常", fmt_time(u["created_at"])]
+         for u in rows],
+    )
+
+
+@admin_app.get("/export/orders.csv")
+def export_orders(request: Request, status: str = Query("")):
+    if not _current_admin(request):
+        return _redirect("/admin/login")
+    rows, _total = db.admin_list_orders(limit=100000, offset=0, status=status.strip())
+    return _csv(
+        "orders.csv",
+        ["订单号", "用户", "套餐", "金额(元)", "额度", "状态", "渠道", "创建时间", "支付时间"],
+        [[o["id"], o.get("email") or "", o["package_id"], f"{o['amount_cents'] / 100:.2f}", o["credits"],
+          o["status"], o["provider"], fmt_time(o["created_at"]), fmt_time(o.get("paid_at"))]
+         for o in rows],
+    )
+
+
+@admin_app.get("/export/tasks.csv")
+def export_tasks(request: Request, status: str = Query("")):
+    if not _current_admin(request):
+        return _redirect("/admin/login")
+    rows, _total = db.admin_list_tasks(limit=100000, offset=0, status=status.strip())
+    return _csv(
+        "tasks.csv",
+        ["任务ID", "用户", "风格", "模式", "状态", "配音渠道", "是否真实配音", "错误", "更新时间"],
+        [[t["task_id"], t.get("email") or "", t.get("style_id") or "", t.get("mode_id") or "", t["status"],
+          t.get("tts_provider") or "",
+          "" if t.get("is_real_tts") is None else ("是" if t["is_real_tts"] else "否"),
+          (t.get("error") or "").replace("\n", " "), fmt_time(t.get("updated_at"))]
+         for t in rows],
+    )
+
+
+@admin_app.get("/export/codes.csv")
+def export_codes(request: Request):
+    if not _current_admin(request):
+        return _redirect("/admin/login")
+    rows, _total = db.admin_list_redemption_codes(limit=100000, offset=0)
+    return _csv(
+        "redemption_codes.csv",
+        ["兑换码", "额度", "已用", "上限", "过期时间", "创建时间"],
+        [[c["code"], c["credits"], c["used_count"], c["max_uses"],
+          fmt_time(c["expires_at"]) if c["expires_at"] else "长期", fmt_time(c["created_at"])]
+         for c in rows],
+    )
+
+
+@admin_app.get("/export/channels.csv")
+def export_channels(request: Request, days: int = Query(30, ge=1, le=365)):
+    if not _current_admin(request):
+        return _redirect("/admin/login")
+    stats = db.admin_channel_stats(days)
+    rows = []
+    for dim, key in (("支付渠道", "by_provider"), ("套餐", "by_package")):
+        for r in stats[key]:
+            rows.append([dim, r["name"], r["orders"], r["paid"], r["pending"], r["refunded"],
+                         f"{r['revenue_cents'] / 100:.2f}"])
+    return _csv(
+        f"channels_{days}d.csv",
+        ["维度", "名称", "订单数", "已支付", "待支付", "退款", "收入(元)"],
+        rows,
+    )
 
 
 def mount(app) -> None:

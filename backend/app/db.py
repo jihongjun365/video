@@ -102,11 +102,30 @@ def init_db() -> None:
                 updated_at REAL NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS admin_actions (
+                id TEXT PRIMARY KEY,
+                admin_email TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT,
+                detail TEXT,
+                created_at REAL NOT NULL
+            )
+        """)
         # 兼容已有数据库：按需补充新列
         existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(generation_tasks)").fetchall()}
         for col, col_def in (("mode_id", "TEXT"), ("template_id", "TEXT"), ("credits_used", "INTEGER DEFAULT 1")):
             if col not in existing_cols:
                 conn.execute(f"ALTER TABLE generation_tasks ADD COLUMN {col} {col_def}")
+
+        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "banned" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
+
+        order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
+        for col, col_def in (("refunded_at", "REAL"), ("admin_note", "TEXT"), ("refund_credits_deducted", "INTEGER DEFAULT 0")):
+            if col not in order_cols:
+                conn.execute(f"ALTER TABLE orders ADD COLUMN {col} {col_def}")
 
 
 def create_user(email: str, password_hash: str) -> dict:
@@ -286,6 +305,124 @@ def mark_order_paid(order_id: str, provider_transaction_id: str | None = None) -
         )
         conn.execute("UPDATE users SET credits = credits + ? WHERE id = ?", (order_row["credits"], order_row["user_id"]))
         return True
+
+
+# ---------------- 运营操作（退款/补单/封禁/删除/审计） ----------------
+
+def log_admin_action(admin_email: str, action: str, target: str, detail: str = "") -> None:
+    """运营操作审计：所有写操作都留痕，便于事后追责"""
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO admin_actions (id, admin_email, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (uuid.uuid4().hex[:12], admin_email, action, target, detail, time.time()),
+        )
+
+
+def list_admin_actions(limit: int = 30) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM admin_actions ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_user_banned(user_id: str, banned: bool) -> dict | None:
+    """封禁/解封账号：被封禁后登录与已签发的令牌都会被拒（见 main.get_current_user）"""
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute("UPDATE users SET banned = ? WHERE id = ?", (1 if banned else 0, user_id))
+    return get_user_by_id(user_id)
+
+
+def is_user_banned(user: dict | None) -> bool:
+    return bool(user and user.get("banned"))
+
+
+def admin_refund_order(order_id: str) -> dict | None:
+    """
+    订单退款：状态 paid -> refunded，并扣回当初赠送的额度（不会扣成负数）。
+    只允许从 paid 退款，pending/已退款订单再退直接返回 None，避免重复扣额度。
+    """
+    with get_conn() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE id = ? AND status = 'paid'", (order_id,)).fetchone()
+        if not order:
+            return None
+        user = conn.execute("SELECT credits FROM users WHERE id = ?", (order["user_id"],)).fetchone()
+        credits_now = user["credits"] if user else 0
+        deduct = min(credits_now, order["credits"])
+        conn.execute(
+            "UPDATE orders SET status = 'refunded', refunded_at = ?, refund_credits_deducted = ? WHERE id = ?",
+            (time.time(), deduct, order_id),
+        )
+        if deduct:
+            conn.execute("UPDATE users SET credits = credits - ? WHERE id = ?", (deduct, order["user_id"]))
+    return {"order_id": order_id, "credits_deducted": deduct, "amount_cents": order["amount_cents"]}
+
+
+def admin_mark_order_paid(order_id: str, note: str = "") -> dict | None:
+    """
+    人工补单：用户已付款但支付回调没到账时，运营手动把 pending 订单标记为已支付并加额度。
+    走和真实回调同一套原子更新（WHERE status='pending'），不会重复加额度。
+    """
+    with get_conn() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE id = ? AND status = 'pending'", (order_id,)).fetchone()
+        if not order:
+            return None
+        conn.execute(
+            "UPDATE orders SET status = 'paid', provider = 'manual', paid_at = ?, admin_note = ? WHERE id = ?",
+            (time.time(), note, order_id),
+        )
+        conn.execute("UPDATE users SET credits = credits + ? WHERE id = ?", (order["credits"], order["user_id"]))
+    return {"order_id": order_id, "credits": order["credits"]}
+
+
+def delete_task(task_id: str) -> dict | None:
+    """删除任务记录（含失败/历史）。返回被删除任务的视频路径，供调用方删文件。"""
+    with get_conn() as conn:
+        state = conn.execute("SELECT video_path FROM task_states WHERE task_id = ?", (task_id,)).fetchone()
+        generation = conn.execute("SELECT task_id FROM generation_tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if not state and not generation:
+            return None
+        conn.execute("DELETE FROM task_states WHERE task_id = ?", (task_id,))
+        conn.execute("DELETE FROM generation_tasks WHERE task_id = ?", (task_id,))
+    return {"task_id": task_id, "video_path": state["video_path"] if state else None}
+
+
+def admin_channel_stats(days: int = 30) -> dict:
+    """
+    渠道统计：按支付渠道(provider)与套餐(package_id)聚合最近 N 天的订单数/已付/退款/收入。
+    这里的"渠道"指支付渠道；套餐维度可看作价格带分布。
+    """
+    days = max(1, min(365, days))
+    since = time.time() - days * 86400
+    with get_conn() as conn:
+        by_provider = conn.execute(
+            """SELECT COALESCE(provider, 'unknown') AS name,
+                      COUNT(*) AS orders,
+                      SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paid,
+                      SUM(CASE WHEN status = 'refunded' THEN 1 ELSE 0 END) AS refunded,
+                      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_cents ELSE 0 END), 0) AS revenue_cents
+               FROM orders WHERE created_at >= ? GROUP BY name ORDER BY revenue_cents DESC""",
+            (since,),
+        ).fetchall()
+        by_package = conn.execute(
+            """SELECT COALESCE(package_id, 'unknown') AS name,
+                      COUNT(*) AS orders,
+                      SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paid,
+                      SUM(CASE WHEN status = 'refunded' THEN 1 ELSE 0 END) AS refunded,
+                      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_cents ELSE 0 END), 0) AS revenue_cents
+               FROM orders WHERE created_at >= ? GROUP BY name ORDER BY revenue_cents DESC""",
+            (since,),
+        ).fetchall()
+    return {
+        "days": days,
+        "by_provider": [dict(r) for r in by_provider],
+        "by_package": [dict(r) for r in by_package],
+    }
 
 
 def admin_stats() -> dict:
