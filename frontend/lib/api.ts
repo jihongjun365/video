@@ -14,7 +14,7 @@ export async function parseApiResponse<T = any>(res: Response): Promise<T> {
     const snippet = raw.slice(0, 160).replace(/\s+/g, " ").trim();
     const err: ApiError = new Error(
       `服务器返回了非 JSON 响应（HTTP ${res.status}）：${snippet || "空响应"}；` +
-      "请确认前后端部署的是同一版本，并查看后端日志"
+      "请检查后端容器是否在运行、NEXT_PUBLIC_API_BASE 是否指向 backend:8000，并查看 docker compose logs backend"
     );
     err.status = res.status;
     err.raw = raw;
