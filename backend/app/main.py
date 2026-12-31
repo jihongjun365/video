@@ -534,6 +534,8 @@ def get_system_status():
         "max_concurrent_renders": config.get_max_concurrent_renders(),
         "max_queued_tasks": config.get_max_queued_tasks(),
         "max_active_tasks_per_user": config.get_max_active_tasks_per_user(),
+        "worker_mode": config.get_worker_mode(),
+        "render_queue": db.queue_stats(),
         "quota_rules": quota_rules.get_rules(),
         "credit_rules": credit_rules.get_rules(),
         "redeem_rules": redeem_rules.get_rules(),
@@ -545,6 +547,17 @@ def get_system_status():
 def get_usage(current_user: dict = Depends(get_current_user)):
     stats = db.get_user_usage_stats(current_user["id"])
     return UserUsageStats(**stats, credits=current_user["credits"])
+
+
+def _dispatch_render(background_tasks, payload: dict) -> None:
+    """
+    渲染任务分发：WORKER_MODE=process 时只入队，交给独立 worker；
+    默认 inline 走 BackgroundTasks（与改造前逐字节一致的行为，可随时回滚）。
+    """
+    if config.get_worker_mode() == "process":
+        db.enqueue_render_task(payload["task_id"], payload)
+    else:
+        background_tasks.add_task(pipeline.run_pipeline, **payload)
 
 
 def _ensure_user_quota(user_id: str, incoming: int) -> None:
@@ -604,10 +617,12 @@ async def generate(
     db.record_generation_task(
         task_id, current_user["id"], req.text, style_id, mode_id, req.template_id, credits_used=cost
     )
-    background_tasks.add_task(
-        pipeline.run_pipeline, task_id, req.text, style_id, req.voice, current_user["id"],
-        req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id, cost,
-    )
+    _dispatch_render(background_tasks, {
+        "task_id": task_id, "text": req.text, "style_id": style_id, "voice": req.voice,
+        "user_id": current_user["id"], "portrait_id": req.portrait_id,
+        "speech_rate": req.speech_rate, "scene_media_ids": req.scene_media_ids,
+        "mode_id": mode_id, "template_id": req.template_id, "credits_used": cost,
+    })
     return GenerateResponse(task_id=task_id, credits_used=cost)
 
 
@@ -663,10 +678,12 @@ async def generate_batch(
                 task_id, current_user["id"], value, style_id, mode_id, req.template_id, credits_used=unit_cost
             )
             task_ids.append(task_id)
-            background_tasks.add_task(
-                pipeline.run_pipeline, task_id, value, style_id, req.voice, current_user["id"],
-                req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id, unit_cost,
-            )
+            _dispatch_render(background_tasks, {
+                "task_id": task_id, "text": value, "style_id": style_id, "voice": req.voice,
+                "user_id": current_user["id"], "portrait_id": req.portrait_id,
+                "speech_rate": req.speech_rate, "scene_media_ids": req.scene_media_ids,
+                "mode_id": mode_id, "template_id": req.template_id, "credits_used": unit_cost,
+            })
     except Exception:
         db.refund_credit(current_user["id"], total_cost)
         raise

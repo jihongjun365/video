@@ -25,6 +25,33 @@ services:
       retries: 6
       start_period: 20s
 
+  # 渲染 worker（可选，默认不启动）：把渲染从 API 进程里拆出来。
+  # 启用方式：
+  #   1. 在 backend/.env 里设置 WORKER_MODE=process  （API 只入队，不再自己渲染）
+  #   2. docker compose --profile worker up -d --build
+  # 想加吞吐就再起一份：docker compose --profile worker up -d --scale render-worker=3
+  # 回滚：backend/.env 去掉 WORKER_MODE（恢复 inline），再 docker compose up -d backend 即可。
+  render-worker:
+    profiles: ["worker"]
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        INSTALL_PIPER: ${INSTALL_PIPER:-0}
+    command: ["python", "-m", "app.render_worker"]
+    env_file:
+      - ./backend/.env
+    environment:
+      - WORKER_MODE=process
+    volumes:
+      - backend_storage:/app/storage   # 必须与 backend 共享成片目录
+      - ./backend/models:/app/models
+      - ./backend/keys:/app/keys
+      - ./backend/native:/app/native
+    depends_on:
+      - backend
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend

@@ -794,3 +794,56 @@ cd backend && python scripts/generate_style_previews.py
   要更强的动效需要换 Remotion / Skia 渲染层，分镜数据结构与风格注册机制可复用。
 - 知识图解风的仪表盘数值、双语字幕英文，仍是演示性内容，不代表真实数据（文件顶部有说明）。
 - 人像位是占位框，不生成逼真人脸（合规要求）。
+
+## 渲染 worker 化：把渲染从 API 进程里拆出来（可选开启）
+
+### 为什么要拆
+
+改造前渲染跑在 API 进程的 `BackgroundTasks` 里：一条视频的逐帧绘制会吃满 CPU，
+API 的响应（含健康检查、状态轮询）跟着变慢；任务只存在于那个进程里，加机器没有意义，
+进程重启就丢（有心跳自愈兜底，但那是补救不是设计）。
+
+### 怎么开
+
+1. `backend/.env` 里加 `WORKER_MODE=process`（API 改为只入队，不再自己渲染）；
+2. 起 worker：`docker compose --profile worker up -d --build`；
+3. 要更多吞吐：`docker compose --profile worker up -d --scale render-worker=3`
+   （一个 worker 进程串行处理任务；扩副本而不是开线程，避免同机 CPU 互抢）。
+
+自检：
+
+```bash
+docker compose logs -f render-worker            # 应看到「渲染 worker 启动」
+curl -s localhost:8000/api/system/status | python -m json.tool | grep -A5 worker_mode
+# worker_mode 应为 "process"，render_queue 里能看到 pending/running/done/failed 计数
+```
+
+### 回滚（一条命令回到改造前）
+
+```bash
+# backend/.env 里删掉 WORKER_MODE（默认 inline，行为与改造前逐字节一致）
+docker compose up -d backend && docker compose --profile worker down
+```
+
+回滚是安全的：`inline` 模式**不写 payload_json**，所以哪怕 worker 还在跑也领不走这些任务
+（`tests/test_render_worker.py::DispatchTests` 守着这条）。
+
+### 队列语义（排障时看这里）
+
+| 状态 | 含义 | 谁来改 |
+|---|---|---|
+| `pending` + `payload_json` | 已入队，等 worker 领取 | API 写入 |
+| `running` + `claimed_by` | 已被某个 worker 领走（`hostname:pid`） | `claim_next_task()` |
+| `done` / `failed` | 结束；失败原因在 `error`，退款见 `credits_used` | `run_pipeline` / worker |
+| `running` 但心跳超时（默认 30 分钟） | worker 崩了 | `reap_stale_tasks()` 标失败并按单价退款 |
+
+领取是**原子**的：`claim_next_task()` 用 `BEGIN IMMEDIATE` 拿 SQLite 写锁，多 worker 并发也不会领到同一条
+（测试：20 条任务 × 4 线程，每条恰好被领一次）。
+
+### 边界（如实）
+
+- 队列用 SQLite 实现，**没有**引入 Redis/RQ：少一个中间件就少一处故障点，单机/小规模够用。
+  真要扩到多机或上万任务，再换 Redis（接口形状可保持不变）。
+- 沙盒里只验证了**单个 worker 的全链路**（入队 → 领取 → 执行 → 失败退款），
+  多副本并发只做了线程级并发领取测试，没有在真实多容器环境压测。
+- worker 进程被 `kill -9` 时，正在跑的任务会在心跳超时后被回收并退款，不是立刻察觉。

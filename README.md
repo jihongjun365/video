@@ -343,3 +343,23 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 
 > 如实说明：这仍是 Pillow 逐帧绘制的实现，表达力上限就在这里（没有矢量、没有复杂缓动、没有滤镜）。
 > 再往上要换成 Remotion / Skia 这类渲染层，数据结构与风格注册机制可以原样复用。
+
+### 渲染 worker 化：渲染不再占着 API 进程（本轮）
+
+之前渲染跑在 API 进程的 `BackgroundTasks` 里 —— 一条视频把 CPU 吃满，登录/健康检查/状态轮询一起变慢，
+而且任务只活在那个进程里，加机器没意义、重启就丢。
+
+现在拆成"API 只入队 + 独立 worker 执行"：
+
+- **入队**：`WORKER_MODE=process` 时，`/api/generate` 只把任务写成 `task_states(pending, payload_json)` 就返回；
+- **领取**：`python -m app.render_worker` 用 `db.claim_next_task()` 原子领取（`BEGIN IMMEDIATE` 拿写锁，
+  多 worker 并发不会领到同一条 —— 测试里 20 条任务 × 4 线程验证），再执行 `pipeline.run_pipeline`；
+- **自愈**：worker 被 kill，任务停在 `running`；心跳超时（默认 30 分钟）后 `reap_stale_tasks()` 标失败并按单价退款；
+- **扩容**：`docker compose --profile worker up -d --scale render-worker=3`（一个 worker 串行处理，扩副本而不是开线程）；
+- **回滚**：去掉 `WORKER_MODE` 即回到 inline（改造前的行为），且 inline 不写 payload，worker 也领不走（有测试守着）。
+
+`/api/system/status` 现在会返回 `worker_mode` 与 `render_queue`（pending/running/done/failed 计数），排障时先看这里。
+详细部署/回滚步骤见 `DEPLOYMENT.md`「渲染 worker 化」一节。
+
+> 如实说明：队列直接用 SQLite 实现，没有引入 Redis/RQ（少一个中间件少一处故障点，单机够用）。
+> 沙盒只验证了单 worker 全链路与线程级并发领取；多容器真实压测还没做，扩到多机建议换 Redis。

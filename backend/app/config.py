@@ -87,6 +87,19 @@ def get_max_concurrent_renders() -> int:
         return 2
 
 
+def get_worker_mode() -> str:
+    """
+    渲染任务怎么执行：
+      - "inline"（默认）：跑在 API 进程的 BackgroundTasks 里，行为和改造前完全一致，
+        单机小规模够用，也是出问题时的回滚开关；
+      - "process"：只入队（task_states.payload_json），由独立进程 `python -m app.render_worker`
+        领取执行，API 不再做重活，可以起多个 worker 横向扩。
+    非法值一律按 inline 处理，避免打错一个字母就"任务永远不跑"。
+    """
+    mode = (os.environ.get("WORKER_MODE") or "inline").strip().lower()
+    return mode if mode in ("inline", "process") else "inline"
+
+
 def get_max_queued_tasks() -> int:
     """允许同时处于 pending/running 的任务总数上限（含批量生成的排队条目）。
     默认按单机并发数保守推导（至少10），日产100条场景可用 MAX_QUEUED_TASKS 适度放宽到 20~50；
