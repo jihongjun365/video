@@ -609,3 +609,67 @@ ban_user / unban_user / refund_order / mark_order_paid / rerun_task / delete_tas
 - `/api/system/status` 暴露 `max_active_tasks_per_user` 便于排查。
 
 > **建议**：商用多租户可把配额做成按套餐/租户配置（当前是全局环境变量），并把限速/配额放到网关层统一做。
+
+## 安全加固二期（响应头 / RBAC / 2FA / 分级配额 / 视频删除 / 主题）
+
+### 1. 安全响应头（`app/security_headers.py`）
+
+| 头 | 后台 `/admin` | 用户端 API `/api`、`/storage` | 前端 Next.js |
+|---|---|---|---|
+| `X-Frame-Options` | `SAMEORIGIN` | `SAMEORIGIN` | `SAMEORIGIN` |
+| `Content-Security-Policy` | `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'self'` | `default-src 'none'; frame-ancestors 'self'; base-uri 'none'` | 未设置（Next 需要 inline/eval，写错会整体打挂） |
+| `X-Content-Type-Options` / `Referrer-Policy` / `Permissions-Policy` | ✅ | ✅ | ✅ |
+
+> 用 `SAMEORIGIN` 而不是 `DENY`：跨站 iframe 会被拒（点击劫持的真实场景），同时不挡站内嵌预览。
+
+### 2. RBAC 角色
+
+```bash
+ADMIN_ROLES="boss@x.com:owner,cs@x.com:ops,intern@x.com:viewer"
+```
+
+| 角色 | 权限 |
+|---|---|
+| `owner`（未配置时的默认） | 全部 |
+| `ops` | 查看全部 + 常规写（积分/兑换码/对话规则、补单、清理卡死任务、配额）；**不能**退款、删除、封禁、重跑、改用户余额 |
+| `viewer` | 只读，任何写操作 403 |
+
+判定实现是**路径前缀级**（`rbac.OWNER_ONLY_MARKERS`），不是资源级 RBAC；要更细的权限请接 Casbin / 企业 SSO。
+
+### 3. 两步验证（TOTP，`app/totp.py`）
+
+- 后台「安全 → 生成密钥并开始绑定」→ 把密钥/otpauth URI 加进验证器 → 输入 6 位码确认；
+- 绑定后登录必须填动态码（±30 秒容错）；密钥存 `app_settings` 的 `admin_totp.<email>`；
+- `ADMIN_2FA_REQUIRED=1`：未绑定 2FA 的管理员登录后只能待在「安全设置」页，避免把自己锁死；
+- 密钥丢失用服务器上执行 `python -m app.totp show|reset|verify <email>` 处理。
+
+> 边界：软件令牌级，不防中间人钓鱼（需要 WebAuthn/硬件密钥）；没有恢复码。
+
+### 4. 分级并发配额（`app/quota_rules.py` + `/admin/quota`）
+
+优先级：**用户特效 `quota.user.<id>` > 套餐 `quota.package.<package_id>`（取最近一笔已支付订单）> 默认 `quota.default`**，范围 1~200。
+
+- 超限返回 429：「你同时排队的任务已达上限（N 条，每个账号独立计算）。当前可再提交 M 条…」；
+- 只统计有心跳的任务，卡死任务不占配额；
+- `/api/system/status` 暴露 `quota_rules`；所有修改写 `admin_actions`。
+
+### 5. 用户删除自己的视频
+
+`DELETE /api/tasks/{task_id}`：需登录 + 归属校验；`pending/running` 不允许删除；删除数据库记录 + 整条任务目录（成片/配音/中间产物）；**不退还额度**（额度在生成成功时已消耗）。
+用户端历史记录每条带「删除」按钮，二次确认后调用。
+
+### 6. 用户端背景色主题
+
+- 四套深色预设：墨黑（默认）/ 石墨 / 午夜蓝 / 深林绿，只覆盖 `--bg/--card/--card-2/--line/--muted` 等 CSS 变量，品牌琥珀色不变；
+- 选择写 `localStorage["video-theme"]`，`app/layout.tsx` 的首屏脚本在 hydration 前恢复，避免闪一下默认色；
+- 浅色主题未做：页面里仍有少量硬编码深色描边/遮罩，直接翻白有对比度风险，需要单独适配一版。
+
+### 7. 限速接 Redis
+
+```bash
+REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+- 配置后登录/兑换限速改用 Redis 计数（`INCR` + `EXPIRE` + `TTL`），多 worker / 多机共享；
+- 需要 `pip install redis`；未安装或连不上时打印日志并**回退进程内存**，不会拒绝正常请求；
+- 说明：沙盒环境没有 Redis，Redis 后端只用假客户端做了单测，**未在真实 Redis 上验证**。

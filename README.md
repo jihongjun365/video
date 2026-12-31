@@ -269,3 +269,13 @@ Pillow 的 `textlength()` 遇到含 `
 - **CSRF（`app/csrf.py`）**：运营管理端的每个 POST 表单自动注入隐藏 token（`GET` 页面下发 `admin_csrf` Cookie，双提交校验），token 缺失/不符一律 403 且不落库；登录、退出、退款、改规则等所有写操作都受保护。用户端 `/api/*` 走 Bearer Token，天然免疫 CSRF，不受影响。
 - **单用户队列配额（`MAX_ACTIVE_TASKS_PER_USER`，默认 10）**：之前一个账号提交几十条就能占满全局队列，其他用户全部 429。现在按账号独立计数，超限返回「你同时排队的任务已达上限（N 条）…当前可再提交 M 条」，并提示等待而非盲目重试；全局队列上限保护保持不变。
 - 顺手修了 Next 管理端代理只透传**一条** `Set-Cookie` 的问题（CSRF 与登录 Cookie 同时下发时会丢一个）。
+
+### 安全加固二期：安全响应头 / RBAC / 2FA / 分级并发配额 / 视频删除 / 换背景色
+
+- **安全响应头**：后端 `/admin` 与 `/api`、`/storage` 统一发 `X-Frame-Options: SAMEORIGIN`、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`Permissions-Policy`；后台是纯服务端渲染（零 JS），额外下最紧的 CSP（`default-src 'none'` + `frame-ancestors 'self'` + `form-action 'self'`）。用户端 Next 也加了 XFO / nosniff / Referrer（不硬上 CSP，避免把框架打挂）。
+- **RBAC 角色**：`ADMIN_ROLES="a@x.com:owner,b@x.com:ops,c@x.com:viewer"`，默认仍是 owner（兼容既有部署）。viewer 只读；ops 可做日常运营写操作，但不能退款/删除/封禁/重跑/改用户余额；owner 全部。
+- **两步验证（TOTP）**：`/admin/security` 一键生成密钥，用 Google Authenticator / 1Password 等扫码或手输后确认启用，之后登录必须再填 6 位动态码（RFC 6238，纯标准库实现，±30s 容错）。`ADMIN_2FA_REQUIRED=1` 可强制所有管理员绑定，未绑定时只能停留在安全设置页。
+- **分级并发配额**：`/admin/quota` 按「用户特效 > 最近已支付套餐 > 默认」取并发上限（1~200），改完即生效，满足「付费套餐给更高并发」的商业分层。
+- **用户可删除自己的视频**：历史记录每条带「删除」按钮，调用 `DELETE /api/tasks/{id}`（只能删自己的、进行中的不允许删），同时清理成片与中间产物目录，释放磁盘。
+- **换背景色**：用户端右上角「背景色」提供 墨黑 / 石墨 / 午夜蓝 / 深林绿 四套深色主题，写 localStorage 并在首屏脚本里恢复，刷新不闪。
+- **限速可接 Redis**：配置 `REDIS_URL` 后登录/兑换限速自动改用 Redis 计数（多 worker / 多机共享），没装 `redis` 包或连不上时自动回退进程内存，不会因限速组件挂掉而拒绝正常请求。

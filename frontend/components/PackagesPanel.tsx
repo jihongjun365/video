@@ -93,8 +93,8 @@ export default function PackagesPanel({
               onChange={(e) => setRedeemCode(e.target.value)}
               placeholder="输入兑换码"
               style={{
-                flex: 1, padding: 8, borderRadius: 8, border: "1px solid #263140",
-                background: "var(--card-bg)", color: "var(--text)", fontSize: 13,
+                flex: 1, padding: 8, borderRadius: 8, border: "1px solid var(--line)",
+                background: "var(--card)", color: "var(--text)", fontSize: 13,
               }}
             />
             <button className="primary" style={{ width: "auto", padding: "6px 14px", fontSize: 12 }} onClick={handleRedeem}>
@@ -112,7 +112,7 @@ export default function PackagesPanel({
               key={p.package_id}
               style={{
                 display: "flex", justifyContent: "space-between", alignItems: "center",
-                padding: "10px 0", borderBottom: "1px solid #263140",
+                padding: "10px 0", borderBottom: "1px solid var(--line)",
               }}
             >
               <span style={{ fontSize: 13 }}>

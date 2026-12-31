@@ -10,6 +10,30 @@
   --teal: #40d9a5;
   --danger: #ff7b72;
   --radius: 16px;
+  color-scheme: dark;
+}
+
+/* ---------- 背景色主题（用户可在右上角切换，存 localStorage） ---------- */
+:root[data-theme="graphite"] {
+  --bg: #16181d;
+  --card: #1e2127;
+  --card-2: #262a31;
+  --line: #34383f;
+  --muted: #9ba3ad;
+}
+:root[data-theme="midnight"] {
+  --bg: #0a1020;
+  --card: #121a2e;
+  --card-2: #18223a;
+  --line: #26324e;
+  --muted: #93a2c0;
+}
+:root[data-theme="forest"] {
+  --bg: #0b1512;
+  --card: #12201b;
+  --card-2: #172a23;
+  --line: #264234;
+  --muted: #94ab9f;
 }
 
 * { box-sizing: border-box; }
@@ -47,7 +71,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: 16px 2px 12px;
-  background: linear-gradient(180deg, var(--bg) 75%, rgba(11, 15, 20, 0));
+  background: linear-gradient(180deg, var(--bg) 75%, transparent);
 }
 
 .brand { display: flex; align-items: center; gap: 10px; }
@@ -526,3 +550,58 @@ video { width: 100%; border-radius: 10px; margin-top: 10px; background: #000; }
   padding: 1px 8px;
   vertical-align: middle;
 }
+
+/* ---------- 背景色切换器 ---------- */
+.theme-switcher { position: relative; }
+.theme-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--card-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.theme-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  display: inline-block;
+  background: var(--bg);
+}
+.theme-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 132px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.theme-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.theme-menu button:hover { background: var(--card-2); color: var(--text); }
+.theme-menu button.on { color: var(--accent); }
+
+.header-right { display: flex; align-items: center; gap: 8px; }

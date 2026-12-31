@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import type { AppliedPreset, BootstrapData, TaskView } from "@/lib/types";
+import ThemeSwitcher from "./ThemeSwitcher";
 import SourcePicker from "./SourcePicker";
 import TaskCenter from "./TaskCenter";
 import TopUpSheet from "./TopUpSheet";
@@ -243,9 +244,12 @@ export default function Workspace({
             <p>口播视频工作台</p>
           </div>
         </div>
-        <button type="button" className="credits-pill" onClick={() => setTopUpOpen(true)}>
-          ⚡ {credits} 次
-        </button>
+        <div className="header-right">
+          <ThemeSwitcher />
+          <button type="button" className="credits-pill" onClick={() => setTopUpOpen(true)}>
+            ⚡ {credits} 次
+          </button>
+        </div>
       </header>
 
       <nav className="top-nav">

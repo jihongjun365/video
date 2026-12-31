@@ -44,7 +44,7 @@ export default function AuthPanel({
         onChange={(e) => setEmail(e.target.value)}
         style={{
           width: "100%", padding: 10, marginBottom: 8, borderRadius: 10,
-          border: "1px solid #263140", background: "var(--card-bg)", color: "var(--text)",
+          border: "1px solid var(--line)", background: "var(--card)", color: "var(--text)",
         }}
       />
       <input
@@ -54,7 +54,7 @@ export default function AuthPanel({
         onChange={(e) => setPassword(e.target.value)}
         style={{
           width: "100%", padding: 10, marginBottom: 8, borderRadius: 10,
-          border: "1px solid #263140", background: "var(--card-bg)", color: "var(--text)",
+          border: "1px solid var(--line)", background: "var(--card)", color: "var(--text)",
         }}
       />
       {error && <p style={{ color: "#ff7b72", fontSize: 13 }}>{error}</p>}

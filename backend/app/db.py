@@ -591,6 +591,17 @@ def admin_stats() -> dict:
     }
 
 
+def get_user_latest_paid_package(user_id: str) -> str | None:
+    """该用户最近一笔已支付订单的套餐 ID（用于按套餐分级配额），没有则 None"""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT package_id FROM orders WHERE user_id = ? AND status = 'paid' "
+            "ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+    return row["package_id"] if row else None
+
+
 # ---------------- 兑换码 ----------------
 
 def admin_list_users(limit: int = 30, offset: int = 0, query: str = "") -> tuple[list[dict], int]:

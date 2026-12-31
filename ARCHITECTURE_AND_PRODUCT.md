@@ -121,6 +121,13 @@
 | 访问安全 | ⚠️ 已加固但非企业级 | 登录/兑换失败限速（进程内滑动窗口，多机需 Redis/WAF）；`/api/tasks/{id}` 需登录+归属校验；`/storage/*` 走 HMAC 时效签名（默认 6h）；管理端仍无 CSRF token/RBAC/2FA |
 | 管理端 CSRF | ✅ 已加 | 双提交 Cookie + 表单隐藏 token（自动注入全部 POST 表单），登录/退出/退款/改配置等写操作 token 不符一律 403 且不落库；Next 代理全量透传 Set-Cookie |
 | 单用户队列配额 | ✅ 已加 | `MAX_ACTIVE_TASKS_PER_USER`（默认 10）：按账号独立计数，防止一人吃满全局队列；校验顺序 自愈 → 全局上限 → 个人配额，超限提示可再提交几条 |
+| 安全响应头 | ✅ 已加 | 后台/API/静态资源统一 SAMEORIGIN + nosniff + Referrer + Permissions；后台零 JS 故 CSP 收到 `default-src 'none'`；前端 Next 只加 XFO/nosniff/Referrer |
+| 管理端 RBAC | ⚠️ 粗粒度 | `ADMIN_ROLES` 配置 owner/ops/viewer；viewer 只读、ops 不能退款/删除/封禁/重跑/改余额；路径前缀级判断，非资源级 RBAC |
+| 管理端 2FA | ✅ TOTP | `/admin/security` 自助绑定（纯标准库 RFC 6238，±30s 容错）；`ADMIN_2FA_REQUIRED=1` 强制；无恢复码、不防钓鱼 |
+| 分级并发配额 | ✅ 可配置 | 用户特效 > 最近已付套餐 > 默认（1~200），`/admin/quota` 可改；超限提示可再提交几条 |
+| 用户自删视频 | ✅ 已加 | `DELETE /api/tasks/{id}`：归属校验、进行中拒绝、删记录+整目录（不退额度）；前端历史记录带删除按钮 |
+| 用户端主题 | ✅ 4 套深色 | 墨黑/石墨/午夜蓝/深林绿，localStorage + 首屏脚本恢复；浅色主题未做 |
+| 限速后端 | ✅ 可接 Redis | `REDIS_URL` 走 INCR/EXPIRE（多机共享），缺包/连不上自动回退内存；**真实 Redis 未在沙盒验证** |
 | 运营管理端 | ✅ 独立 Python 服务端渲染 | `/admin` 子应用（无 Node 构建）：概览/7日趋势、用户与人工补扣额度、**封禁**、订单**退款/补单**、任务**重跑/删除**、**渠道统计**、兑换码生成、TTS与审核状态、**CSV 导出**、**admin_actions 操作审计**；权限仍为 `ADMIN_EMAILS` 白名单，无 RBAC |
 | 配音(TTS) | ⚠️ 已修复静音降级不透明 | 降级链 商业网关 → edge-tts(7.4.3，支持 Sec-MS-GEC v2) → Piper(离线/MIT) → 静音；失败原因写入 `qc.tts`；`TTS_REQUIRE_REAL=1` 可拒绝产出哑视频；**Piper 真实合成未在开发环境验证** |
 | 本地语音识别(ASR) | ✅ 已接入 TTS 之后 | TinyASR(Apache-2.0，中文 35.5MiB，离线免费)：词级时间戳做**字幕强制对齐**（替掉按字数估算）+ 配音质检（相似度/截断/静音告警，写入 `qc.asr`）；缺原生库时如实降级为 `estimated`；**真实推理未在开发环境验证（无 Rust 工具链）** |

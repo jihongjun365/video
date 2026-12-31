@@ -20,11 +20,12 @@ import io
 import os
 import secrets
 import time
+from urllib.parse import quote
 
 from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import auth, content_moderation, credit_rules, csrf, db, dialog_rules, redeem_rules, security, tts, creation_modes
+from . import auth, content_moderation, credit_rules, csrf, db, dialog_rules, quota_rules, redeem_rules, rbac, security, security_headers, totp, tts, creation_modes
 from .styles import list_styles
 
 admin_app = FastAPI(title="运营管理端", docs_url=None, redoc_url=None, openapi_url=None)
@@ -91,6 +92,7 @@ nav a:hover{background:var(--card2);color:var(--text)}
 nav a.on{background:var(--card2);color:var(--accent)}
 .spacer{flex:1}
 .who{color:var(--muted);font-size:12px}
+.tag{font-size:11px;color:var(--accent);border:1px solid rgba(245,197,66,.35);border-radius:999px;padding:2px 8px}
 main{padding:22px 0 60px}
 h1{font-size:20px;margin:0 0 4px}
 h2{font-size:15px;margin:26px 0 10px;color:var(--muted);font-weight:600}
@@ -164,13 +166,17 @@ def _page(title: str, body: str, admin: dict | None = None, active: str = "") ->
     if admin:
         items = [("", "概览"), ("users", "用户"), ("orders", "订单"), ("tasks", "任务"),
                  ("channels", "渠道"), ("redeem", "兑换码"), ("credits", "积分规则"),
-                 ("dialog", "对话规则"), ("system", "系统状态")]
+                 ("quota", "并发配额"), ("dialog", "对话规则"), ("security", "安全"),
+                 ("system", "系统状态")]
         links = "".join(
             f'<a href="/admin/{path}" class="{"on" if active == path else ""}">{label}</a>'
             for path, label in items
         )
+        role = rbac.role_of(admin["email"])
+        twofa = "已启用2FA" if totp.is_enabled(admin["email"]) else "未启用2FA"
         nav = (f'<nav>{links}</nav><div class="spacer"></div>'
                f'<span class="who">{e(admin["email"])}</span>'
+               f'<span class="tag">{e(rbac.role_label(role))} · {twofa}</span>'
                f'<form class="inline" method="post" action="/admin/logout">'
                f'<button class="ghost" type="submit">退出</button></form>')
     page = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -183,7 +189,12 @@ def _page(title: str, body: str, admin: dict | None = None, active: str = "") ->
     return HTMLResponse(csrf.inject_forms(page))
 
 
-def _login_page(error: str = "", email: str = "") -> HTMLResponse:
+def _login_page(error: str = "", email: str = "", need_totp: bool = False) -> HTMLResponse:
+    totp_field = (
+        '<input type="text" name="totp_code" placeholder="6 位动态验证码" inputmode="numeric" '
+        'autocomplete="one-time-code" maxlength="6" required>'
+        if need_totp else ""
+    )
     body = f"""<div class="login">
 <h1>运营管理端</h1>
 <div class="sub">仅限 ADMIN_EMAILS 白名单中的邮箱登录</div>
@@ -191,6 +202,7 @@ def _login_page(error: str = "", email: str = "") -> HTMLResponse:
 <form method="post" action="/admin/login">
 <input type="email" name="email" placeholder="管理员邮箱" value="{e(email)}" required>
 <input type="password" name="password" placeholder="密码" required>
+{totp_field}
 <button class="primary" type="submit">登录</button>
 </form>
 <div class="note" style="margin-top:14px">账号与用户端一致：先用该邮箱在用户端注册，再登录这里。</div>
@@ -218,7 +230,8 @@ def login_form(request: Request):
 
 
 @admin_app.post("/login")
-def login_submit(request: Request, email: str = Form(""), password: str = Form("")):
+def login_submit(request: Request, email: str = Form(""), password: str = Form(""),
+                 totp_code: str = Form("")):
     email = email.strip().lower()
     limit_key = f"admin:{email}|{security.client_key(request, 'login')}"
     retry_after = security.login_limiter.retry_after(limit_key)
@@ -232,6 +245,16 @@ def login_submit(request: Request, email: str = Form(""), password: str = Form("
         return _login_page("该账号已被封禁，无法登录", email)
     if email not in _admin_emails():
         return _login_page("该账号不是管理员（邮箱不在 ADMIN_EMAILS 白名单中）", email)
+
+    # 两步验证：绑定过 TOTP 的账号必须再填 6 位动态码（ADMIN_2FA_REQUIRED 可通过策略强制）
+    secret = totp.get_secret(email)
+    if secret:
+        if not totp_code.strip():
+            return _login_page("请输入验证器 App 里的 6 位动态码", email, need_totp=True)
+        if not totp.verify(secret, totp_code):
+            security.login_limiter.record_failure(limit_key)
+            return _login_page("动态码不正确或已过期，请重新输入", email, need_totp=True)
+
     security.login_limiter.reset(limit_key)
     token = auth.create_token(user["id"], user["email"])
     resp = _redirect("/admin/dashboard")
@@ -697,6 +720,241 @@ def reap_tasks(request: Request):
     return _redirect("/admin/system")
 
 
+# ================= 并发配额（用户 > 套餐 > 默认） =================
+
+@admin_app.get("/quota", response_class=HTMLResponse)
+def quota_page(request: Request, saved: str = Query(""), email: str = Query("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+
+    rules = quota_rules.get_rules()
+    saved_note = '<div class="ok">已保存，下一次提交生成立即生效</div>' if saved else ""
+
+    package_rows = "".join(
+        f"<tr><td class='mono'>{e(pkg_id)}</td><td>{e(name)}</td>"
+        f"<td class='mono'>{e(rules['by_package'].get(pkg_id, '—'))}</td>"
+        f"<td><form class='inline' method='post' action='/admin/quota/package'>"
+        f"<input type='hidden' name='package_id' value='{e(pkg_id)}'>"
+        f"<input type='number' name='limit' min='1' max='200' placeholder='条数' style='width:90px'>"
+        f"<button class='ghost' type='submit'>设置</button></form>"
+        f"<form class='inline' method='post' action='/admin/quota/package/clear'>"
+        f"<input type='hidden' name='package_id' value='{e(pkg_id)}'>"
+        f"<button class='ghost' type='submit'>清除</button></form></td></tr>"
+        for pkg_id, name in _package_options()
+    ) or "<tr><td colspan='4' class='note'>没有可用套餐</td></tr>"
+
+    user_rows = ""
+    for user_id, limit in rules["by_user"].items():
+        profile = db.get_user_by_id(user_id) or {}
+        user_rows += (
+            f"<tr><td class='mono'>{e(user_id)}</td><td>{e(profile.get('email') or '（已删除）')}</td>"
+            f"<td class='mono'>{e(limit)}</td>"
+            f"<td><form class='inline' method='post' action='/admin/quota/user/clear'>"
+            f"<input type='hidden' name='user_id' value='{e(user_id)}'>"
+            f"<button class='ghost' type='submit'>清除</button></form></td></tr>"
+        )
+    user_rows = user_rows or "<tr><td colspan='4' class='note'>还没有针对单个账号的特许配额</td></tr>"
+
+    resolved_rows = ""
+    if email.strip():
+        target = db.get_user_by_email(email.strip().lower())
+        if not target:
+            resolved_rows = f"<div class='err'>没找到邮箱 {e(email)} 对应的账号</div>"
+        else:
+            resolved = quota_rules.quota_for(target["id"])
+            pkg = db.get_user_latest_paid_package(target["id"]) or "（无已支付订单）"
+            resolved_rows = (
+                f"<div class='card'><div class='k'>生效配额</div>"
+                f"<div class='v'>{e(resolved['limit'])} 条</div>"
+                f"<div class='note'>来源：{e(resolved['source'])} · 最近已付套餐：{e(pkg)}</div></div>"
+            )
+
+    body = f"""
+<h1>并发配额</h1>
+<div class="sub">单个账号同时排队/渲染的任务上限，取值优先级：<b>用户特效 &gt; 套餐 &gt; 默认</b></div>
+{saved_note}
+
+<h2>默认配额（未命中的账号都用它）</h2>
+<form class="inline" method="post" action="/admin/quota/default">
+  <input type="number" name="limit" value="{e(rules['default'])}" min="1" max="200">
+  <button class="primary" type="submit">保存默认</button>
+  <span class="note">当前 {e(rules['default'])} 条；范围 1~200</span>
+</form>
+
+<h2>按套餐配额</h2>
+<table><thead><tr><th>套餐 ID</th><th>名称</th><th>配额</th><th>操作</th></tr></thead>
+<tbody>{package_rows}</tbody></table>
+<div class="note">判定依据是该用户<b>最近一笔已支付订单</b>的套餐；没买过任何套餐则用默认值。</div>
+
+<h2>单个账号特许</h2>
+<form class="inline" method="post" action="/admin/quota/user">
+  <input type="email" name="email" placeholder="账号邮箱" value="{e(email)}" required>
+  <input type="number" name="limit" min="1" max="200" placeholder="条数" required>
+  <button class="primary" type="submit">设置</button>
+</form>
+<form class="inline" method="get" action="/admin/quota">
+  <input type="hidden" name="email" value="{e(email)}">
+  <button class="ghost" type="submit">查看该项目前生效值</button>
+</form>
+{resolved_rows}
+<table style="margin-top:12px"><thead><tr><th>用户 ID</th><th>邮箱</th><th>配额</th><th>操作</th></tr></thead>
+<tbody>{user_rows}</tbody></table>
+
+<div class="note" style="margin-top:14px">
+超限时用户会收到 429「你同时排队的任务已达上限（N 条）…当前可再提交 M 条」。
+配额只统计<b>有心跳</b>的任务，卡死任务既不占全局队列也不占个人配额。改动会记入审计。
+</div>
+"""
+    return _page("并发配额", body, admin, "quota")
+
+
+def _package_options() -> list[tuple[str, str]]:
+    try:
+        from .payment import PACKAGES
+
+        return [(p.package_id, f"{p.name}（{p.credits} 次 / ¥{p.amount_cents / 100:.0f}）") for p in PACKAGES]
+    except Exception:
+        return []
+
+
+@admin_app.post("/quota/default")
+def save_quota_default(request: Request, limit: int = Form(10)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    quota_rules.set_default(limit)
+    _audit(admin, "set_quota_default", "quota.default", f"{limit}")
+    return _redirect("/admin/quota?saved=1")
+
+
+@admin_app.post("/quota/package")
+def save_quota_package(request: Request, package_id: str = Form(""), limit: int = Form(10)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    quota_rules.set_package_quota(package_id, limit)
+    _audit(admin, "set_quota_package", package_id, f"{limit}")
+    return _redirect("/admin/quota?saved=1")
+
+
+@admin_app.post("/quota/package/clear")
+def clear_quota_package(request: Request, package_id: str = Form("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    quota_rules.clear_package_quota(package_id)
+    _audit(admin, "clear_quota_package", package_id)
+    return _redirect("/admin/quota?saved=1")
+
+
+@admin_app.post("/quota/user")
+def save_quota_user(request: Request, email: str = Form(""), limit: int = Form(10)):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    target = db.get_user_by_email(email.strip().lower())
+    if not target:
+        return _redirect("/admin/quota?saved=0")
+    quota_rules.set_user_quota(target["id"], limit)
+    _audit(admin, "set_quota_user", target["email"], f"{limit}")
+    return _redirect("/admin/quota?saved=1")
+
+
+@admin_app.post("/quota/user/clear")
+def clear_quota_user(request: Request, user_id: str = Form("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    quota_rules.clear_user_quota(user_id)
+    _audit(admin, "clear_quota_user", user_id)
+    return _redirect("/admin/quota?saved=1")
+
+
+# ================= 安全设置（2FA） =================
+
+@admin_app.get("/security", response_class=HTMLResponse)
+def security_page(request: Request, saved: str = Query(""), error: str = Query("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+
+    email = admin["email"]
+    secret = totp.get_secret(email)
+    role = rbac.role_of(email)
+    required = totp.required_by_policy()
+
+    if secret:
+        status = (
+            f'<div class="ok">已启用两步验证（TOTP）。登录时需要额外输入 6 位动态码。</div>'
+            f'<form method="post" action="/admin/security/disable">'
+            f'<button class="ghost" type="submit">停用两步验证</button></form>'
+        )
+    else:
+        new_secret = request.query_params.get("secret") or ""
+        if new_secret:
+            uri = totp.provisioning_uri(new_secret, email)
+            status = f"""
+<div class="warn">尚未启用。把下面的密钥添加到验证器 App（Google Authenticator / 1Password / 微软验证器），
+再用 App 生成的 6 位码确认即可启用。</div>
+<form method="post" action="/admin/security/enable">
+  <input type="hidden" name="secret" value="{e(new_secret)}">
+  <div class="row"><label class="note" style="flex:1">密钥（手动输入）
+    <input type="text" value="{e(new_secret)}" readonly style="width:100%;font-family:monospace"></label></div>
+  <div class="row"><label class="note" style="flex:1">otpauth URI（可粘到支持 URI 的 App）
+    <input type="text" value="{e(uri)}" readonly style="width:100%;font-family:monospace"></label></div>
+  <div class="row"><label class="note">App 上的 6 位动态码
+    <input type="text" name="code" inputmode="numeric" maxlength="6" required></label>
+    <button class="primary" type="submit">确认启用</button></div>
+</form>
+"""
+        else:
+            status = (
+                '<div class="warn">尚未启用。建议立即绑定，避免密码泄露后被人进后台退款/改价。</div>'
+                f'<form method="get" action="/admin/security">'
+                f'<input type="hidden" name="secret" value="{e(totp.generate_secret())}">'
+                f'<button class="primary" type="submit">生成密钥并开始绑定</button></form>'
+            )
+
+    body = f"""
+<h1>安全设置</h1><div class="sub">账号：{e(email)} · 角色：{e(rbac.role_label(role))}</div>
+{f'<div class="ok">已保存</div>' if saved else ''}
+{f'<div class="err">{e(error)}</div>' if error else ''}
+{f'<div class="warn">当前部署要求所有管理员启用两步验证（ADMIN_2FA_REQUIRED=1），未启用前只能停留在本页。</div>' if required else ''}
+<div class="card">{status}</div>
+<div class="note" style="margin-top:14px">
+密钥丢失时在服务器执行 <code>python -m app.totp reset {e(email)}</code> 可清除绑定（需 shells 权限）。
+两步验证是「软件令牌」级别：防密码泄露，不防中间人钓鱼；要更强的保障请接 WebAuthn 或企业 SSO。
+</div>
+"""
+    return _page("安全设置", body, admin, "security")
+
+
+@admin_app.post("/security/enable")
+def enable_2fa(request: Request, secret: str = Form(""), code: str = Form("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    if not totp.verify(secret, code):
+        return _redirect("/admin/security?error=" + quote("动态码不正确，请核对手机时间后重试") + f"&secret={quote(secret)}")
+    totp.set_secret(admin["email"], secret)
+    _audit(admin, "enable_2fa", admin["email"])
+    return _redirect("/admin/security?saved=1")
+
+
+@admin_app.post("/security/disable")
+def disable_2fa(request: Request):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    if totp.required_by_policy():
+        return _redirect("/admin/security?error=" + quote("当前部署强制启用 2FA，不能停用"))
+    totp.clear_secret(admin["email"])
+    _audit(admin, "disable_2fa", admin["email"])
+    return _redirect("/admin/security?saved=1")
+
+
+
 # ================= 对话规则（AI 文案生成） =================
 
 @admin_app.get("/dialog", response_class=HTMLResponse)
@@ -1146,8 +1404,84 @@ def export_channels(request: Request, days: int = Query(30, ge=1, le=365)):
     )
 
 
+class AdminGuardMiddleware:
+    """
+    管理端访问守卫（在 CSRF 之前生效，顺序：Sys → 本中间件 → CSRF → 路由）：
+
+    1. 只读角色（viewer）的任何写请求直接 403；
+    2. 运营角色（ops）不能退款/删除/封禁/重跑/改用户余额（见 rbac.OWNER_ONLY_MARKERS）；
+    3. `ADMIN_2FA_REQUIRED=1` 且管理员未绑定 2FA 时，除「安全设置页 / 退出 / 登录」外全部重定向过去，
+       避免一刀切把人锁在门外。
+
+    这里只做**路由前缀级**判断，资源级权限仍需要真正的 RBAC 系统。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        path = scope.get("path", "/")            # 已剥离 /admin 前缀，形如 /credits/default
+        method = scope.get("method", "GET").upper()
+        if path in ("/login", "/logout") or path.startswith("/login/"):
+            return await self.app(scope, receive, send)
+
+        email = _email_from_scope(scope)
+        if not email:
+            return await self.app(scope, receive, send)   # 未登录交给各路由自己跳登录页
+
+        role = rbac.role_of(email)
+        if method not in ("GET", "HEAD", "OPTIONS") and not rbac.can_write(role, path):
+            return await _forbidden(send, f"当前角色（{rbac.role_label(role)}）无权执行该操作")
+
+        if totp.required_by_policy() and not totp.is_enabled(email) and not path.startswith("/security"):
+            return await _redirect_to(send, "/admin/security")
+
+        return await self.app(scope, receive, send)
+
+
+def _email_from_scope(scope) -> str:
+    for key, value in scope.get("headers", []):
+        if key == b"cookie":
+            for part in value.decode("latin-1").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == COOKIE_NAME:
+                    payload = auth.decode_token(v)
+                    return (payload or {}).get("email", "")
+    return ""
+
+
+async def _forbidden(send, reason: str) -> None:
+    body_html = (
+        '<!doctype html><meta charset="utf-8"><body style="background:#0b0f14;color:#f2f5f8;'
+        'font-family:system-ui,sans-serif;padding:48px"><h2>权限不足</h2>'
+        f'<p style="color:#98a5b3">{html.escape(reason)}</p>'
+        '<p><a style="color:#f5c542" href="/admin/dashboard">返回后台首页</a></p></body>'
+    ).encode("utf-8")
+    await send({"type": "http.response.start", "status": 403,
+                "headers": [(b"content-type", b"text/html; charset=utf-8")]})
+    await send({"type": "http.response.body", "body": body_html, "more_body": False})
+
+
+async def _redirect_to(send, location: str) -> None:
+    await send({"type": "http.response.start", "status": 303,
+                "headers": [(b"location", location.encode("latin-1")), (b"content-length", b"0")]})
+    await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+admin_app.add_middleware(AdminGuardMiddleware)
+
 # CSRF：GET 页面下发 token，写请求校验（见 app/csrf.py）。只作用于管理端，不影响用户端 Bearer 鉴权
 admin_app.add_middleware(csrf.CsrfMiddleware)
+
+# 安全响应头：后台禁止被 iframe 套页面（点击劫持），零 JS 所以 CSP 可以收紧
+admin_app.add_middleware(
+    security_headers.SecurityHeadersMiddleware,
+    csp=security_headers.ADMIN_CSP,
+    frame_options="SAMEORIGIN",
+)
 
 
 def mount(app) -> None:

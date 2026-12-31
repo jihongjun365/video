@@ -35,7 +35,7 @@ from . import (
     batch_factory,
 )
 from .styles import list_styles, get_style
-from . import admin_console, credit_rules, dialog_rules, media_auth, redeem_rules, security
+from . import admin_console, credit_rules, dialog_rules, media_auth, quota_rules, redeem_rules, security, security_headers
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -97,6 +97,7 @@ class SignedStaticFiles(StaticFiles):
 
 
 app.mount("/storage", SignedStaticFiles(directory=pipeline.STORAGE_DIR), name="storage")
+app.add_middleware(security_headers.SecurityHeadersMiddleware)   # nosniff / XFO / Referrer / 最小 CSP
 
 # 运营管理端：独立的 Python 服务端渲染后台，与用户端前端完全分开（见 admin_console.py）
 admin_console.mount(app)
@@ -495,6 +496,7 @@ def get_system_status():
         "max_concurrent_renders": config.get_max_concurrent_renders(),
         "max_queued_tasks": config.get_max_queued_tasks(),
         "max_active_tasks_per_user": config.get_max_active_tasks_per_user(),
+        "quota_rules": quota_rules.get_rules(),
         "credit_rules": credit_rules.get_rules(),
         "redeem_rules": redeem_rules.get_rules(),
         "dialog_rules": dialog_rules.get_rules(),
@@ -513,7 +515,8 @@ def _ensure_user_quota(user_id: str, incoming: int) -> None:
     默认上限 10（=批量生成单次上限），可用 MAX_ACTIVE_TASKS_PER_USER 调整。
     报错会告诉用户"还能再提交几条"，便于前端引导等待而不是盲目重试。
     """
-    cap = config.get_max_active_tasks_per_user()
+    resolved = quota_rules.quota_for(user_id)
+    cap = resolved["limit"]
     active = db.user_active_task_count(user_id)
     if active + incoming > cap:
         remaining = max(0, cap - active)
@@ -706,6 +709,45 @@ def get_history(limit: int = Query(20, ge=1, le=200), current_user: dict = Depen
             "video_url": video_url,
         })
     return {"history": results}
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str, current_user: dict = Depends(get_current_user)):
+    """
+    用户删除自己的成片/记录（含视频文件与中间产物），释放磁盘。
+
+    - 只能删自己的任务（管理员走 /admin/tasks 的删除按钮）；
+    - 还在排队/渲染中的任务不允许删，避免和渲染进程抢文件导致半成品；
+    - 删除不退还额度：额度在生成成功时已经消耗，删视频属于用户的主动清理。
+    """
+    generation = db.get_generation_task(task_id)
+    if not generation or generation.get("user_id") != current_user["id"]:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    state = db.get_task_state(task_id) or {}
+    if state.get("status") in ("pending", "running"):
+        raise HTTPException(status_code=400, detail="任务还在进行中，请等生成结束后再删除")
+
+    removed = db.delete_task(task_id) or {}
+    _remove_task_files(removed.get("video_path"))
+    return {"deleted": True, "task_id": task_id}
+
+
+def _remove_task_files(video_path: str | None) -> None:
+    """删掉成片所在的整个任务目录（成片/配音/字幕中间产物都在里面）"""
+    if not video_path:
+        return
+    task_dir = os.path.dirname(video_path)
+    try:
+        if task_dir and os.path.isdir(task_dir) and os.path.commonpath(
+            [os.path.abspath(task_dir), os.path.abspath(pipeline.STORAGE_DIR)]
+        ) == os.path.abspath(pipeline.STORAGE_DIR):
+            shutil.rmtree(task_dir, ignore_errors=True)
+        elif os.path.exists(video_path):
+            os.remove(video_path)
+    except (OSError, ValueError) as exc:
+        print(f"[tasks] 删除成片文件失败 {video_path}: {exc}", flush=True)
+
 
 
 @app.get("/api/health")
