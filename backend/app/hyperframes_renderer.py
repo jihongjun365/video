@@ -18,7 +18,8 @@ HyperFrames 风格元素渲染器 —— 对应 PRD 第九章验证过的"知识
 import math
 from PIL import Image, ImageDraw, ImageFont
 
-from .renderer import get_font as _get_cn_font  # 复用 renderer.py 已解析好的中文字体路径
+from .ai_disclosure import DISCLOSURE_TEXT
+from .renderer import get_font as _get_cn_font  # 复用 renderer.py 已解析好的中文字体路径（仅字体路径）
 
 
 def ease_out(t: float) -> float:
@@ -169,11 +170,24 @@ ELEMENT_RENDERERS = {
 }
 
 
+def render_ai_disclosure_label(img: Image.Image, W: int, H: int) -> None:
+    """知识图解风独立实现的显式 AI 标识（不复用 renderer.py 的绘制函数，
+    保持两套渲染引擎独立，见 AGENT_RULES.md 规则二与规则三）。"""
+    draw = ImageDraw.Draw(img, "RGBA")
+    font = _get_cn_font(22)
+    text_w = draw.textlength(DISCLOSURE_TEXT, font=font)
+    box_w, box_h = int(text_w) + 24, 38
+    x, y = W - box_w - 16, 16  # 放在右上角，避开底部字幕条
+    draw.rounded_rectangle([x, y, x + box_w, y + box_h], radius=8, fill=(0, 0, 0, 140))
+    draw.text((x + 12, y + 5), DISCLOSURE_TEXT, font=font, fill=(255, 255, 255, 235))
+
+
 def render_hyperframes_frame(style, scene: dict, local_ms: float, W: int, H: int) -> Image.Image:
     bg_color = tuple(style.bg_color_top)
     frame = Image.new("RGBA", (W, H), bg_color + (255,))
     for el in scene["elements"]:
         ELEMENT_RENDERERS[el["type"]](frame, el, local_ms, W, H)
+    render_ai_disclosure_label(frame, W, H)
     return frame
 
 

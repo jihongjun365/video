@@ -7,7 +7,7 @@ export default function VideoResult({
 }: {
   videoUrl: string;
   qc?: { pass: boolean; issues: string[]; duration_sec: number; resolution: string } | null;
-  isRealTts?: boolean;
+  isRealTts?: boolean | null;
 }) {
   return (
     <div>

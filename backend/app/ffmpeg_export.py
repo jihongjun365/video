@@ -9,10 +9,33 @@ FFmpeg 导出封装 —— 对应 PRD 第七章诊断出的编码参数问题，
 才能用到下面这套参数；如果你的环境也是裁剪版 FFmpeg，请把 vcodec 换成
 服务器上 `ffmpeg -encoders | grep 264` 实际能看到的编码器名称。
 """
+import os
+import subprocess
+
 import ffmpeg
 
 
-def export_video(frames_glob: str, fps: int, audio_path: str | None, out_path: str, vertical: bool = True) -> None:
+def _build_export_args(spec, out_path: str, metadata: dict[str, str] | None = None) -> list[str]:
+    """编译 ffmpeg 参数，并把 -metadata key=value 插到输出文件名之前。
+
+    ffmpeg-python 的 kwargs 不支持直接传 dict（会被字符串化），因此这里显式拼接
+    FFmpeg 的 -metadata 选项，保证 AI 隐式标识元数据真的写入 MP4 文件头。
+    """
+    args = spec.get_args()
+    if metadata:
+        meta_args: list[str] = []
+        for key, value in metadata.items():
+            meta_args.extend(["-metadata", f"{key}={value}"])
+        # 输出文件名可能出现多次（如同时作为输入），取最后一次出现的位置
+        insert_at = max(i for i, a in enumerate(args) if a == out_path)
+        args[insert_at:insert_at] = meta_args
+    return args
+
+
+def export_video(
+    frames_glob: str, fps: int, audio_path: str | None, out_path: str,
+    vertical: bool = True, metadata: dict[str, str] | None = None,
+) -> None:
     video_in = ffmpeg.input(frames_glob, framerate=fps)
     video = video_in.video
 
@@ -26,19 +49,16 @@ def export_video(frames_glob: str, fps: int, audio_path: str | None, out_path: s
     if audio_path:
         audio_in = ffmpeg.input(audio_path)
         audio = audio_in.audio.filter("aresample", 44100)  # 修复第七章诊断的采样率过低问题
-        (
-            ffmpeg
-            .output(video, audio, out_path, acodec="aac", audio_bitrate="192k", shortest=None, **output_kwargs)
-            .overwrite_output()
-            .run(quiet=True)
-        )
+        spec = ffmpeg.output(
+            video, audio, out_path, acodec="aac", audio_bitrate="192k", shortest=None, **output_kwargs
+        ).overwrite_output()
     else:
-        (
-            ffmpeg
-            .output(video, out_path, **output_kwargs)
-            .overwrite_output()
-            .run(quiet=True)
-        )
+        spec = ffmpeg.output(video, out_path, **output_kwargs).overwrite_output()
+
+    cmd = [os.environ.get("FFMPEG_BINARY", "ffmpeg")] + _build_export_args(spec, out_path, metadata)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg 导出失败: {result.stderr.decode('utf-8', errors='replace')[-800:]}")
 
 
 def probe_video(path: str) -> dict:
@@ -62,4 +82,6 @@ def probe_video(path: str) -> dict:
         "duration_sec": float(probe["format"]["duration"]),
         "resolution": f'{v.get("width")}x{v.get("height")}',
         "video_bitrate": bit_rate,
+        "ai_disclosure_in_metadata": "ai_generated=true" in str(probe.get("format", {}).get("tags", {}))
+        or bool(probe.get("format", {}).get("tags", {}).get("ai_generated")),
     }

@@ -1,13 +1,15 @@
 """
 轻量用户系统的数据层 —— 用 SQLite（单文件数据库，无需额外部署数据库服务），
-存用户账号（含生成额度）和生成任务记录（用于后续查历史/审计，不是实时状态源，
-实时任务状态仍由 pipeline.TASKS 内存字典承担，见 pipeline.py 顶部注释）。
+存用户账号（含生成额度）、生成任务记录、订单/兑换码，以及**持久化任务状态**
+（task_states 表，取代原先的 pipeline.TASKS 内存字典，避免服务重启或多进程部署时
+任务状态丢失/不一致）。
 
-【如实说明，这是MVP级别的简化，不是生产级数据库方案】
-SQLite 单文件数据库在写入并发量变大、多进程部署(多个uvicorn worker)时会有
-锁等待问题。正式商业化上线、流量变大后，建议换成 PostgreSQL/MySQL，
-这里的函数签名基本不用变，换底层连接方式即可。
+【如实说明，这仍是单机方案】
+SQLite 单文件数据库在写入并发量变大、多机部署时会有锁等待问题；
+这里通过 WAL 模式 + 连接超时缓解，正式商业化高并发时仍建议换成 PostgreSQL/MySQL，
+函数签名基本不用变，换底层连接方式即可。
 """
+import json
 import os
 import sqlite3
 import time
@@ -21,9 +23,10 @@ DEFAULT_FREE_CREDITS = 5  # 新用户注册赠送的免费生成次数，可按�
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
         yield conn
         conn.commit()
     finally:
@@ -86,6 +89,24 @@ def init_db() -> None:
                 UNIQUE(code, user_id)
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_states (
+                task_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                video_path TEXT,
+                error TEXT,
+                qc_json TEXT,
+                is_real_tts INTEGER,
+                content_source TEXT,
+                tts_provider TEXT,
+                updated_at REAL NOT NULL
+            )
+        """)
+        # 兼容已有数据库：按需补充新列
+        existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(generation_tasks)").fetchall()}
+        for col, col_def in (("mode_id", "TEXT"), ("template_id", "TEXT"), ("credits_used", "INTEGER DEFAULT 1")):
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE generation_tasks ADD COLUMN {col} {col_def}")
 
 
 def create_user(email: str, password_hash: str) -> dict:
@@ -113,39 +134,123 @@ def get_user_by_id(user_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def deduct_credit(user_id: str) -> bool:
+def deduct_credit(user_id: str, count: int = 1) -> bool:
     """
-    扣减1次生成额度。返回 False 表示额度不足（不会扣成负数）。
-    用 SQL 的 WHERE credits > 0 做原子性检查，避免并发请求读到旧值导致超扣。
+    原子扣减生成额度（默认1次，批量生成可一次扣 N 次）。
+    用 SQL 的 WHERE credits >= ? 做原子性检查，避免并发请求读到旧值导致超扣。
     """
+    if count <= 0:
+        return True
     with get_conn() as conn:
         cur = conn.execute(
-            "UPDATE users SET credits = credits - 1 WHERE id = ? AND credits > 0", (user_id,)
+            "UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?", (count, user_id, count)
         )
         return cur.rowcount > 0
 
 
-def refund_credit(user_id: str) -> None:
+def refund_credit(user_id: str, count: int = 1) -> None:
     """生成任务失败时退回额度，避免用户因系统故障白白损失次数"""
+    if count <= 0:
+        return
     with get_conn() as conn:
-        conn.execute("UPDATE users SET credits = credits + 1 WHERE id = ?", (user_id,))
+        conn.execute("UPDATE users SET credits = credits + ? WHERE id = ?", (count, user_id))
 
 
-def record_generation_task(task_id: str, user_id: str, text: str, style_id: str) -> None:
+def record_generation_task(
+    task_id: str, user_id: str, text: str, style_id: str,
+    mode_id: str | None = None, template_id: str | None = None, credits_used: int = 1,
+) -> None:
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO generation_tasks (task_id, user_id, text, style_id, created_at) VALUES (?, ?, ?, ?, ?)",
-            (task_id, user_id, text, style_id, time.time()),
+            "INSERT INTO generation_tasks (task_id, user_id, text, style_id, created_at, mode_id, template_id, credits_used) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (task_id, user_id, text, style_id, time.time(), mode_id, template_id, credits_used),
         )
 
 
+def get_generation_task(task_id: str) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM generation_tasks WHERE task_id = ?", (task_id,)).fetchone()
+    return dict(row) if row else None
+
+
 def list_user_tasks(user_id: str, limit: int = 20) -> list[dict]:
+    """历史记录联查持久化任务状态，重启后仍能知道 done/failed"""
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM generation_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+            "SELECT g.*, s.status, s.error FROM generation_tasks g "
+            "LEFT JOIN task_states s ON g.task_id = s.task_id "
+            "WHERE g.user_id = ? ORDER BY g.created_at DESC LIMIT ?",
             (user_id, limit),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---------------- 持久化任务状态（取代内存字典） ----------------
+
+def create_task_state(task_id: str) -> dict:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO task_states (task_id, status, updated_at) VALUES (?, 'pending', ?)",
+            (task_id, time.time()),
+        )
+    return {"task_id": task_id, "status": "pending"}
+
+
+def update_task_state(task_id: str, **fields) -> None:
+    """只更新允许的字段，qc 字典序列化为 JSON"""
+    allowed = {"status", "video_path", "error", "qc", "is_real_tts", "content_source", "tts_provider"}
+    items = {("qc_json" if k == "qc" else k): v for k, v in fields.items() if k in allowed}
+    if not items:
+        return
+    if "qc_json" in items and isinstance(items["qc_json"], dict):
+        items["qc_json"] = json.dumps(items["qc_json"], ensure_ascii=False)
+    if "is_real_tts" in items and isinstance(items["is_real_tts"], bool):
+        items["is_real_tts"] = int(items["is_real_tts"])
+    items["updated_at"] = time.time()
+    set_clause = ", ".join(f"{k} = ?" for k in items)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE task_states SET {set_clause} WHERE task_id = ?", (*items.values(), task_id))
+
+
+def get_task_state(task_id: str) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM task_states WHERE task_id = ?", (task_id,)).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    data.pop("updated_at", None)
+    if "qc_json" in data:
+        raw_qc = data.pop("qc_json")
+        try:
+            data["qc"] = json.loads(raw_qc) if raw_qc else None
+        except ValueError:
+            data["qc"] = None
+    if data.get("is_real_tts") is not None:
+        data["is_real_tts"] = bool(data["is_real_tts"])
+    return data
+
+
+def active_task_count() -> int:
+    """当前 pending/running 的任务数，用于保护单机渲染并发"""
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) AS c FROM task_states WHERE status IN ('pending', 'running')"
+        ).fetchone()["c"]
+
+
+def get_user_usage_stats(user_id: str) -> dict:
+    """用户自身的用量统计（今日/累计生成数，P2 团队与用量基础）"""
+    today_start = time.time() - (time.time() % 86400)
+    with get_conn() as conn:
+        total = conn.execute(
+            "SELECT COUNT(*) AS c FROM generation_tasks WHERE user_id = ?", (user_id,)
+        ).fetchone()["c"]
+        today = conn.execute(
+            "SELECT COUNT(*) AS c FROM generation_tasks WHERE user_id = ? AND created_at >= ?",
+            (user_id, today_start),
+        ).fetchone()["c"]
+    return {"total_generations": total, "today_generations": today}
 
 
 # ---------------- 订单与支付 ----------------
@@ -184,15 +289,24 @@ def mark_order_paid(order_id: str, provider_transaction_id: str | None = None) -
 
 
 def admin_stats() -> dict:
-    """管理后台统计：用户数、总营收、生成任务数、已支付订单数"""
+    """管理后台统计：用户数、总营收、生成任务数、已支付订单数、今日/失败任务数"""
+    today_start = time.time() - (time.time() % 86400)
     with get_conn() as conn:
         user_count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
         task_count = conn.execute("SELECT COUNT(*) AS c FROM generation_tasks").fetchone()["c"]
+        today_tasks = conn.execute(
+            "SELECT COUNT(*) AS c FROM generation_tasks WHERE created_at >= ?", (today_start,)
+        ).fetchone()["c"]
+        failed_tasks = conn.execute(
+            "SELECT COUNT(*) AS c FROM task_states WHERE status = 'failed'"
+        ).fetchone()["c"]
         paid_orders = conn.execute("SELECT COUNT(*) AS c, COALESCE(SUM(amount_cents), 0) AS total FROM orders WHERE status = 'paid'").fetchone()
         pending_orders = conn.execute("SELECT COUNT(*) AS c FROM orders WHERE status = 'pending'").fetchone()["c"]
     return {
         "user_count": user_count,
         "generation_count": task_count,
+        "today_generation_count": today_tasks,
+        "failed_task_count": failed_tasks,
         "paid_order_count": paid_orders["c"],
         "total_revenue_cents": paid_orders["total"],
         "pending_order_count": pending_orders,

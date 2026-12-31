@@ -22,6 +22,7 @@ from .styles import StylePack
 FONT_CANDIDATES = [
     "/usr/share/fonts/cjkuni-uming/uming.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",  # Debian fonts-noto-cjk（Dockerfile 默认安装）
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/System/Library/Fonts/PingFang.ttc",
 ]
@@ -199,9 +200,16 @@ def render_ai_disclosure_label(draw_img: Image.Image, W: int, H: int) -> None:
     合规顾问/法务核对一下你的具体实现是否完全符合最新的办法细则要求，
     这不是能单靠写代码自证合规的事情。
     """
+    from .ai_disclosure import DISCLOSURE_TEXT
+
     draw = ImageDraw.Draw(draw_img, "RGBA")
     font = get_font(22)
-    draw.text((W - 150, H - 40), "AI生成", font=font, fill=(255, 255, 255, 200))
+    text_w = draw.textlength(DISCLOSURE_TEXT, font=font)
+    box_w, box_h = int(text_w) + 24, 38
+    x, y = W - box_w - 16, H - box_h - 16
+    # 加半透明深色底，保证在浅色风格（图标动画风/知识图解风）上也清晰可见
+    draw.rounded_rectangle([x, y, x + box_w, y + box_h], radius=8, fill=(0, 0, 0, 140))
+    draw.text((x + 12, y + 5), DISCLOSURE_TEXT, font=font, fill=(255, 255, 255, 235))
 
 
 def render_portrait_layer(frame: Image.Image, portrait_rgba: Image.Image, W: int, H: int) -> None:

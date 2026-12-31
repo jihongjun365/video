@@ -125,3 +125,26 @@ video {
   margin-top: 8px;
   line-height: 1.6;
 }
+
+.template-scroll {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.template-chip {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  border: 1px solid #2c3948;
+  background: #0e141b;
+  color: var(--muted);
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.template-chip.selected {
+  border-color: var(--accent);
+  color: var(--accent);
+}

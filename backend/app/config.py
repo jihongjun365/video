@@ -40,6 +40,14 @@ def validate_production_config() -> None:
     if not cors_origins or cors_origins == "*":
         errors.append("生产环境不应该用 CORS_ALLOWED_ORIGINS=* （允许任意来源跨域），请设置成你真实的前端域名")
 
+    # 《人工智能生成合成内容标识办法》+ UGC 内容安全是上线红线：
+    # 生产环境必须接入专业内容安全审核网关，不允许靠"基础格式检查"裸奔上线。
+    if not (os.environ.get("CONTENT_MODERATION_API_URL") and os.environ.get("CONTENT_MODERATION_API_KEY")):
+        errors.append(
+            "生产环境必须配置 CONTENT_MODERATION_API_URL 与 CONTENT_MODERATION_API_KEY "
+            "（接入阿里云内容安全/腾讯云天御等专业审核服务，不得只靠基础格式检查）"
+        )
+
     if errors:
         print("=" * 60, file=sys.stderr)
         print("【生产环境配置检查未通过，拒绝启动】", file=sys.stderr)
@@ -54,3 +62,16 @@ def get_cors_origins() -> list[str]:
         return ["*"]  # 开发环境放开跨域，方便本地调试
     origins = os.environ.get("CORS_ALLOWED_ORIGINS", "")
     return [o.strip() for o in origins.split(",") if o.strip()]
+
+
+def get_max_concurrent_renders() -> int:
+    """单机同时渲染的参考并发数（用于推导排队上限），保护 CPU/磁盘不被打满"""
+    try:
+        return max(1, int(os.environ.get("MAX_CONCURRENT_RENDERS", "2")))
+    except ValueError:
+        return 2
+
+
+def get_max_queued_tasks() -> int:
+    """允许同时处于 pending/running 的任务总数上限（含批量生成的排队条目）"""
+    return max(get_max_concurrent_renders() * 5, 10)

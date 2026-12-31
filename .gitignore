@@ -14,6 +14,8 @@ venv/
 node_modules/
 .next/
 out/
+*.tsbuildinfo
+frontend/next-env.d.ts
 
 # 生成的视频/图片存储目录（不应该进版本控制）
 backend/storage/*

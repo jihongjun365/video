@@ -5,7 +5,8 @@
 
 ## ✅ 代码已经处理好的部分
 
-- [x] `APP_ENV=production` 时强制校验：密钥不能是默认值、CORS不能是`*`、要求配置管理员邮箱
+- [x] `APP_ENV=production` 时强制校验：密钥不能是默认值、CORS不能是`*`、要求配置管理员邮箱、**必须配置专业内容安全审核网关**
+- [x] 全部风格导出含「AI生成」显式标识 + MP4 文件元数据隐式标识；生产环境审核服务不可用时直接拒绝请求（fail-closed），不静默放行
 - [x] `mock_pay` 接口在生产环境下运行时直接403拒绝，不是"记得删"而是"删不掉也调不通"
 - [x] 支付宝沙盒对接代码就绪，切到生产只需换真实APPID/密钥，不用改代码
 - [x] AI生成内容强制标识（合规要求）
@@ -25,8 +26,10 @@
 - [ ] 评估是否要接入微信支付（当前只做了支付宝）
 - [ ] 正式上线前申请企业支付宝商户号（需要营业执照等企业资质）
 
-### 内容安全
-- [ ] 开通阿里云内容安全或腾讯云天御服务，把真实密钥填进 `content_moderation.py` 对应的环境变量，并实现里面标注的TODO（真实SDK调用）
+### 内容安全与合规标识
+- [ ] 开通阿里云内容安全或腾讯云天御服务，部署一个符合 `content_moderation.py` 约定的审核网关（`POST {"text"}` → `{"pass", "reason"}`），把 `CONTENT_MODERATION_API_URL` / `CONTENT_MODERATION_API_KEY` 填进 `backend/.env`（生产环境不填无法启动）
+- [ ] 按 `ai_disclosure.py` 的元数据字段，对照强制性国标 GB 45438-2025 附录 E 请法务核对精确字段名/编码，并设置真实的 `AI_CONTENT_PROVIDER_CODE`
+- [ ] 配置国内商业 TTS（`TTS_API_URL`/`TTS_API_KEY`/`TTS_MODEL`）并确认音色商用授权；未配置时会回退 edge-tts（境外依赖）
 
 ### 基础设施
 - [ ] 把SQLite换成生产级数据库（PostgreSQL/MySQL），当前并发能力有限

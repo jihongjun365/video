@@ -1,13 +1,15 @@
 """
 Pydantic 请求/响应模型
 """
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, Literal
 
 
 class GenerateRequest(BaseModel):
     text: str
     style_id: str = "card_host"
+    mode_id: Optional[str] = None       # 创作模式（需为 live/partial）
+    template_id: Optional[str] = None   # 行业模板（仅用于记录来源与前端回填）
     voice: Optional[str] = None
     speech_rate: float = 1.0  # 语速倍率：0.5~2.0，对应截图里的"1×"调节项
     portrait_id: Optional[str] = None  # 见 /api/upload_portrait，上传人像照片后拿到的引用id
@@ -18,6 +20,23 @@ class GenerateResponse(BaseModel):
     task_id: str
 
 
+class BatchGenerateRequest(BaseModel):
+    texts: list[str] = Field(..., min_length=1, max_length=10)
+    style_id: str = "card_host"
+    mode_id: Optional[str] = None
+    template_id: Optional[str] = None
+    voice: Optional[str] = None
+    speech_rate: float = 1.0
+    portrait_id: Optional[str] = None
+    scene_media_ids: Optional[list[str]] = None
+
+
+class BatchGenerateResponse(BaseModel):
+    task_ids: list[str]
+    credits_used: int
+    rejected: list[dict]  # [{"index": 0, "reason": "..."}]，未通过审核或格式错误的条目
+
+
 class TaskStatus(BaseModel):
     task_id: str
     status: Literal["pending", "running", "done", "failed"]
@@ -25,7 +44,11 @@ class TaskStatus(BaseModel):
     error: Optional[str] = None
     qc: Optional[dict] = None
     is_real_tts: Optional[bool] = None
+    tts_provider: Optional[str] = None
     content_source: Optional[str] = None  # "llm" 或 "heuristic"，仅 hyperframes_explainer 风格会返回
+    mode_id: Optional[str] = None
+    template_id: Optional[str] = None
+    ai_disclosure: bool = True  # 导出文件默认带显式+隐式AI标识（见 ai_disclosure.py）
 
 
 class ExtractRequest(BaseModel):
@@ -37,6 +60,7 @@ class ExtractResponse(BaseModel):
     caption: str
     video_url: Optional[str] = None
     cover_url: Optional[str] = None
+    structure: Optional[dict] = None  # 本地启发式结构拆解（非AI语义分析）
 
 
 class RegisterRequest(BaseModel):
@@ -84,9 +108,17 @@ class CreateOrderResponse(BaseModel):
 class AdminStats(BaseModel):
     user_count: int
     generation_count: int
+    today_generation_count: int
+    failed_task_count: int
     paid_order_count: int
     total_revenue_cents: int
     pending_order_count: int
+
+
+class UserUsageStats(BaseModel):
+    total_generations: int
+    today_generations: int
+    credits: int
 
 
 class RedeemRequest(BaseModel):

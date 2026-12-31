@@ -6,7 +6,18 @@ export default function ExtractPanel({ onExtracted }: { onExtracted: (caption: s
   const [shareText, setShareText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ platform: string; caption: string; video_url?: string } | null>(null);
+  const [result, setResult] = useState<{
+    platform: string;
+    caption: string;
+    video_url?: string;
+    structure?: {
+      hook: string;
+      points: string[];
+      cta: string;
+      is_heuristic: boolean;
+      originality_notice: string;
+    } | null;
+  } | null>(null);
 
   async function handleExtract() {
     if (!shareText.trim()) return;
@@ -58,6 +69,14 @@ export default function ExtractPanel({ onExtracted }: { onExtracted: (caption: s
           <p style={{ fontSize: 13, color: "var(--muted)" }}>
             已提取（{result.platform}）：{result.caption}
           </p>
+          {result.structure && (
+            <div style={{ fontSize: 12, color: "var(--muted)", background: "#0e141b", borderRadius: 10, padding: 10, marginTop: 8 }}>
+              <div>开场钩子：{result.structure.hook || "（未识别）"}</div>
+              {result.structure.points.length > 0 && <div>要点：{result.structure.points.join(" / ")}</div>}
+              {result.structure.cta && <div>行动号召：{result.structure.cta}</div>}
+              <div style={{ marginTop: 6, color: "#f5c542" }}>{result.structure.originality_notice}</div>
+            </div>
+          )}
           <button
             className="primary"
             style={{ marginTop: 6, padding: "8px", fontSize: 13 }}

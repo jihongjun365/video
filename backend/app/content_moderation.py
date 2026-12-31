@@ -1,56 +1,86 @@
 """
-内容安全审核钩子 —— 对用户提交的文案做违规内容检测，优先调用第三方内容安全API
-（阿里云内容安全、腾讯云天御，这类是面向企业合规场景的正规商业服务，不是我们
-自己拼凑的审核能力），没配置时做最基础的兜底检查，不阻断流程但会提示风险。
+内容安全审核 —— 优先调用专业第三方内容安全服务，未配置时如实降级。
 
 【如实说明，请务必读完】
-这是一个"企业内容合规"场景的正规需求（任何UGC生成平台都需要防止被用来生成
-违法违规内容），不是要在这里自己维护一份"敏感词库"去做审查判断——那既不是
-我该做的事，效果也远不如专业的内容安全API（专业服务商有持续更新的规则库和
-人工复核能力，自己攒的关键词表很容易漏判或者误伤正常内容）。
-
-所以这个模块的设计是：
-① 优先调用配置好的第三方内容安全API（阿里云/腾讯云，需要你自己开通并配置
-   ALIYUN_CONTENT_SECURITY_* 或 TENCENT_CMS_* 环境变量）
-② 没配置时，只做一个非常基础的"格式类"检查（比如文本是否全是乱码、是否为空），
-   不做语义层面的违规判断，并且在返回结果里明确提示"未启用专业内容审核"，
-   不会假装审核通过了但实际什么都没查。
-③ 生产环境强烈建议真的接入①，而不是让③的兜底状态长期跑在线上。
+- 本项目不自行维护"政治敏感词库"或任何自攒的审查规则（见 AGENT_RULES.md 规则三）：
+  自己攒词表既不可靠也容易误伤，语义审核必须交给阿里云内容安全、腾讯云天御等
+  拥有持续更新规则库与人工复核能力的专业服务。
+- 为了让"接专业服务"这件事在工程上可落地、可测试，本模块定义一个最小的
+  **审核网关 HTTP 协议**，由部署方把网关映射到所选服务商的官方 SDK/API：
+    POST  {CONTENT_MODERATION_API_URL}
+    Header: Authorization: Bearer {CONTENT_MODERATION_API_KEY}
+    Body:   {"text": "<待审核文案>"}
+    Response: {"pass": true/false, "reason": "<可选原因>"}
+  这不编造任何厂商 SDK 的字段名或接口地址；部署方对照所购服务的官方文档实现
+  这个网关即可（例如用阿里云 TextModerationPlus / 腾讯云天御的官方 SDK）。
+- 降级策略（遵循"失败降级且明确告知"模式）：
+  * 开发环境：未配置网关或调用失败时，只做最基础格式检查，并在返回值里用
+    `provider` 与 `warning` 明确告知"未启用专业内容审核"；
+  * 生产环境：未配置或调用失败时 **直接拒绝请求（fail-closed）**，
+    config.validate_production_config() 也会在启动时强制要求配置审核网关。
 """
 import os
 
+import requests
+
 ALIYUN_ENDPOINT = os.environ.get("ALIYUN_CONTENT_SECURITY_ENDPOINT")
 ALIYUN_ACCESS_KEY = os.environ.get("ALIYUN_CONTENT_SECURITY_AK")
+GATEWAY_URL = os.environ.get("CONTENT_MODERATION_API_URL", "")
+GATEWAY_KEY = os.environ.get("CONTENT_MODERATION_API_KEY", "")
+GATEWAY_TIMEOUT = float(os.environ.get("CONTENT_MODERATION_TIMEOUT", "5"))
+
+FALLBACK_WARNING = "未启用专业内容审核（仅做了基础格式检查），不可作为正式上线的内容安全保障"
+
+
+class ModerationUnavailable(RuntimeError):
+    """专业审核服务不可用或生产环境未配置：调用方必须明确拒绝/告知，不能静默放行"""
 
 
 def is_professional_moderation_configured() -> bool:
-    return bool(ALIYUN_ENDPOINT and ALIYUN_ACCESS_KEY)
+    return bool(GATEWAY_URL and GATEWAY_KEY)
+
+
+def _call_gateway(text: str) -> dict:
+    try:
+        resp = requests.post(
+            GATEWAY_URL,
+            json={"text": text},
+            headers={"Authorization": f"Bearer {GATEWAY_KEY}"},
+            timeout=GATEWAY_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        raise ModerationUnavailable(f"专业审核服务调用失败: {e}") from e
+
+    if not isinstance(data, dict) or not isinstance(data.get("pass"), bool):
+        raise ModerationUnavailable("专业审核服务返回格式不符合约定（需要 {\"pass\": bool, \"reason\"?: str}）")
+
+    return {
+        "pass": data["pass"],
+        "reason": data.get("reason"),
+        "provider": "professional_gateway",
+        "warning": None,
+    }
 
 
 async def moderate_text(text: str) -> dict:
     """
-    返回 {"pass": bool, "reason": str|None, "provider": str}
-
-    【如实说明】专业API调用这部分，在当前对话所在的沙盒环境里完全没有验证过
-    （既没有配置真实的阿里云密钥，也没法联网测试），这里只写了调用结构的占位，
-    没有凭空编造一个看起来能跑但实际没验证过的SDK调用——需要你自己开通服务、
-    拿到密钥后对照阿里云/腾讯云的官方SDK文档填进来。
+    返回 {"pass": bool, "reason": str|None, "provider": str, "warning": str|None}
+    生产环境在专业审核缺失/失败时抛 ModerationUnavailable，由接口层返回 503。
     """
+    from . import config
+
     if is_professional_moderation_configured():
-        # TODO: 这里应该调用阿里云内容安全SDK的文本检测接口，示例：
-        #   from alibabacloud_green20220302.client import Client
-        #   result = client.text_moderation_plus(request)
-        # 没有真实密钥没法验证调用细节，先不编造未经验证的SDK调用代码。
-        return {"pass": True, "reason": "尚未真正接入SDK，占位通过", "provider": "aliyun(未实际对接)"}
+        return _call_gateway(text)
 
-    # 兜底：只做最基础的格式检查，不做语义违规判断
+    if config.IS_PRODUCTION:
+        raise ModerationUnavailable("生产环境未配置专业内容安全审核网关，拒绝放行 UGC 文案")
+
+    # 开发环境兜底：只做最基础的格式检查，不做语义违规判断
     if not text or not text.strip():
-        return {"pass": False, "reason": "文案为空", "provider": "fallback_basic_check"}
+        return {"pass": False, "reason": "文案为空", "provider": "fallback_basic_check", "warning": FALLBACK_WARNING}
     if len(text.strip()) < 2:
-        return {"pass": False, "reason": "文案过短", "provider": "fallback_basic_check"}
+        return {"pass": False, "reason": "文案过短", "provider": "fallback_basic_check", "warning": FALLBACK_WARNING}
 
-    return {
-        "pass": True,
-        "reason": "未启用专业内容审核（仅做了基础格式检查），生产环境强烈建议接入阿里云/腾讯云内容安全服务",
-        "provider": "fallback_basic_check",
-    }
+    return {"pass": True, "reason": None, "provider": "fallback_basic_check", "warning": FALLBACK_WARNING}

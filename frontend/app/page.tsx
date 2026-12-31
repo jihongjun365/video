@@ -9,6 +9,8 @@ import PackagesPanel from "@/components/PackagesPanel";
 import SceneMediaPanel from "@/components/SceneMediaPanel";
 import VideoSkillPanel from "@/components/VideoSkillPanel";
 import AuthPanel from "@/components/AuthPanel";
+import TemplatePanel, { TemplateInfo } from "@/components/TemplatePanel";
+import BatchPanel from "@/components/BatchPanel";
 
 type TaskStatus = {
   task_id: string;
@@ -17,6 +19,14 @@ type TaskStatus = {
   error?: string | null;
   qc?: { pass: boolean; issues: string[]; duration_sec: number; resolution: string } | null;
   is_real_tts?: boolean | null;
+  tts_provider?: string | null;
+};
+
+type SystemStatus = {
+  moderation_professional: boolean;
+  moderation_warning: string | null;
+  tts_provider: string;
+  ai_disclosure_text: string;
 };
 
 export default function HomePage() {
@@ -28,6 +38,9 @@ export default function HomePage() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [task, setTask] = useState<TaskStatus | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [modeId, setModeId] = useState<string | undefined>(undefined);
+  const [templateId, setTemplateId] = useState<string | undefined>(undefined);
+  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
 
   // 登录态：token 存在 localStorage，刷新页面后尝试恢复登录状态
   const [token, setToken] = useState<string | null>(null);
@@ -40,6 +53,10 @@ export default function HomePage() {
       .then((r) => r.json())
       .then((data) => setStyles(data.styles || []))
       .catch(() => setStyles([]));
+    fetch("/api/system/status")
+      .then((r) => r.json())
+      .then((data) => setSystemStatus(data))
+      .catch(() => setSystemStatus(null));
   }, []);
 
   // 页面加载时，如果本地存了token，尝试用它换取当前用户信息（校验token是否仍然有效）
@@ -101,6 +118,8 @@ export default function HomePage() {
         body: JSON.stringify({
           text,
           style_id: styleId,
+          mode_id: modeId,
+          template_id: templateId,
           speech_rate: speechRate,
           scene_media_ids: sceneMediaIds.length > 0 ? sceneMediaIds : undefined,
         }),
@@ -145,6 +164,15 @@ export default function HomePage() {
           <PackagesPanel token={token} onCreditsUpdated={setCredits} />
           <HistoryPanel token={token} />
 
+          <TemplatePanel
+            onApply={(tpl: TemplateInfo) => {
+              setText(tpl.script_starter);
+              setStyleId(tpl.style_id);
+              setModeId(tpl.mode_id);
+              setTemplateId(tpl.template_id);
+            }}
+          />
+
           <VideoSkillPanel
             token={token}
             onScriptReady={(script, recommendedStyleId) => {
@@ -155,8 +183,17 @@ export default function HomePage() {
 
           <ExtractPanel onExtracted={(caption) => setText(caption)} />
 
+          <BatchPanel
+            token={token}
+            styleId={styleId}
+            modeId={modeId}
+            templateId={templateId}
+            credits={credits}
+            onCreditsUsed={(n) => setCredits((c) => (c !== null ? Math.max(0, c - n) : c))}
+          />
+
           <textarea
-            placeholder="用上面的"视频技能"生成文案后会自动填到这里，也可以直接手动输入..."
+            placeholder="用上面的「视频技能」或行业模板生成文案后会自动填到这里，也可以直接手动输入..."
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={600}
@@ -199,6 +236,14 @@ export default function HomePage() {
               )}
             </div>
           )}
+
+          <p className="qc-note" style={{ marginTop: 20 }}>
+            合规说明：所有导出视频均含「{systemStatus?.ai_disclosure_text || "AI生成"}」显式标识与文件元数据隐式标识；
+            「人像口播」为静态人像贴图，不是口型同步数字人。
+            {systemStatus && !systemStatus.moderation_professional && (
+              <> · {systemStatus.moderation_warning}</>
+            )}
+          </p>
         </>
       )}
     </main>

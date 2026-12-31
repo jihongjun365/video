@@ -16,15 +16,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .schemas import (
-    GenerateRequest, GenerateResponse, TaskStatus, ExtractRequest, ExtractResponse,
+    GenerateRequest, GenerateResponse, BatchGenerateRequest, BatchGenerateResponse,
+    TaskStatus, ExtractRequest, ExtractResponse,
     RegisterRequest, LoginRequest, AuthResponse, UserInfo,
     PortraitUploadResponse,
-    CreateOrderRequest, CreateOrderResponse, AdminStats,
+    CreateOrderRequest, CreateOrderResponse, AdminStats, UserUsageStats,
     RedeemRequest, RedeemResponse,
     SceneMediaUploadResponse,
     ExpandSkillRequest, ExpandSkillResponse,
 )
-from . import pipeline, video_extract, db, auth, portrait_matting, payment, content_moderation, config, alipay_service, creation_modes, video_skills
+from . import (
+    pipeline, video_extract, db, auth, portrait_matting, payment, content_moderation,
+    config, alipay_service, creation_modes, video_skills, templates, voice_catalog, tts, ai_disclosure,
+)
 from .styles import list_styles
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
@@ -128,6 +132,8 @@ async def upload_portrait(
 
     final_path = os.path.join(PORTRAIT_DIR, f"{portrait_id}.png")
     matted.save(final_path)
+    return PortraitUploadResponse(portrait_id=portrait_id, matting_applied=matting_applied)
+
 
 SCENE_MEDIA_DIR = os.path.join(pipeline.STORAGE_DIR, "scene_media")
 os.makedirs(SCENE_MEDIA_DIR, exist_ok=True)
@@ -264,6 +270,63 @@ def get_styles():
     return {"styles": list_styles()}
 
 
+def _validate_style_mode_template(style_id: str, mode_id: str | None, template_id: str | None) -> None:
+    """风格/模式/模板都从注册表校验；无效值直接400，不让任务跑一半才失败退额度"""
+    try:
+        from .styles import get_style
+        get_style(style_id)
+        if mode_id:
+            mode = creation_modes.get_mode(mode_id)
+            if not creation_modes.is_available(mode):
+                raise ValueError(f"创作模式「{mode.name}」尚未开放: {mode.status_note}")
+        if template_id:
+            templates.get_template(template_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+async def _moderate_or_raise(text: str) -> None:
+    try:
+        moderation = await content_moderation.moderate_text(text)
+    except content_moderation.ModerationUnavailable as e:
+        raise HTTPException(status_code=503, detail=f"内容安全审核服务不可用，暂时无法生成: {e}")
+    if not moderation["pass"]:
+        raise HTTPException(status_code=400, detail=f"文案未通过内容检查: {moderation['reason']}")
+
+
+@app.get("/api/templates")
+def get_templates():
+    """P1 行业模板/话术包列表：选模板自动带出推荐风格与模式，减少用户操作"""
+    return {"templates": templates.list_templates()}
+
+
+@app.get("/api/voices")
+def get_voices():
+    """P2 音色目录：包含中文/粤语/多语种，可通过 VOICE_CATALOG_JSON 追加商业音色"""
+    return {"voices": voice_catalog.list_voices()}
+
+
+@app.get("/api/system/status")
+def get_system_status():
+    """如实暴露当前内容审核/TTS/AI标识的真实状态，前端据此提示用户，不静默降级"""
+    return {
+        "moderation_provider": "professional_gateway" if content_moderation.is_professional_moderation_configured() else "fallback_basic_check",
+        "moderation_professional": content_moderation.is_professional_moderation_configured(),
+        "moderation_warning": None if content_moderation.is_professional_moderation_configured() else content_moderation.FALLBACK_WARNING,
+        "tts_provider": "http_tts" if tts.is_http_tts_configured() and tts.TTS_PROVIDER in ("auto", "http") else "edge_tts",
+        "ai_disclosure_text": ai_disclosure.DISCLOSURE_TEXT,
+        "ai_provider_code": ai_disclosure.get_provider_code(),
+        "max_concurrent_renders": config.get_max_concurrent_renders(),
+        "max_queued_tasks": config.get_max_queued_tasks(),
+    }
+
+
+@app.get("/api/usage", response_model=UserUsageStats)
+def get_usage(current_user: dict = Depends(get_current_user)):
+    stats = db.get_user_usage_stats(current_user["id"])
+    return UserUsageStats(**stats, credits=current_user["credits"])
+
+
 @app.post("/api/generate", response_model=GenerateResponse)
 async def generate(
     req: GenerateRequest,
@@ -275,32 +338,85 @@ async def generate(
     if len(req.text) > 600:
         raise HTTPException(status_code=400, detail="MVP版本暂限制文案长度<=600字，避免单条视频过长")
 
-    moderation = await content_moderation.moderate_text(req.text)
-    if not moderation["pass"]:
-        raise HTTPException(status_code=400, detail=f"文案未通过内容检查: {moderation['reason']}")
+    _validate_style_mode_template(req.style_id, req.mode_id, req.template_id)
+    if db.active_task_count() >= config.get_max_queued_tasks():
+        raise HTTPException(status_code=429, detail="当前生成队列已满，请稍后再试（避免单机渲染过载）")
+
+    await _moderate_or_raise(req.text)
 
     if not db.deduct_credit(current_user["id"]):
         raise HTTPException(status_code=402, detail="生成额度已用完，请充值后再试")
 
     task_id = pipeline.create_task()
-    db.record_generation_task(task_id, current_user["id"], req.text, req.style_id)
+    db.record_generation_task(task_id, current_user["id"], req.text, req.style_id, req.mode_id, req.template_id)
     background_tasks.add_task(
         pipeline.run_pipeline, task_id, req.text, req.style_id, req.voice, current_user["id"],
-        req.portrait_id, req.speech_rate, req.scene_media_ids,
+        req.portrait_id, req.speech_rate, req.scene_media_ids, req.mode_id, req.template_id,
     )
     return GenerateResponse(task_id=task_id)
 
 
+@app.post("/api/generate/batch", response_model=BatchGenerateResponse)
+async def generate_batch(
+    req: BatchGenerateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
+    """P1 批量生成：一次提交多条文案（最多10条），适合矩阵号/日更商家。
+    逐条做审核与长度校验，通过的条目一次性原子扣额度；全部失败则不扣额度。"""
+    _validate_style_mode_template(req.style_id, req.mode_id, req.template_id)
+    max_queued = config.get_max_queued_tasks()
+    if db.active_task_count() + len(req.texts) > max_queued:
+        raise HTTPException(status_code=429, detail=f"当前排队任务过多（上限 {max_queued}），请分批提交")
+
+    accepted: list[tuple[int, str]] = []
+    rejected: list[dict] = []
+    for idx, text in enumerate(req.texts):
+        value = (text or "").strip()
+        if not value or len(value) > 600:
+            rejected.append({"index": idx, "reason": "文案为空或超过600字"})
+            continue
+        try:
+            await _moderate_or_raise(value)
+        except HTTPException as e:
+            rejected.append({"index": idx, "reason": str(e.detail)})
+            continue
+        accepted.append((idx, value))
+
+    if not accepted:
+        return BatchGenerateResponse(task_ids=[], credits_used=0, rejected=rejected)
+
+    count = len(accepted)
+    if not db.deduct_credit(current_user["id"], count):
+        raise HTTPException(status_code=402, detail=f"额度不足：本次需要 {count} 次，当前余额不够")
+
+    task_ids: list[str] = []
+    try:
+        for idx, value in accepted:
+            task_id = pipeline.create_task()
+            db.record_generation_task(task_id, current_user["id"], value, req.style_id, req.mode_id, req.template_id, credits_used=1)
+            task_ids.append(task_id)
+            background_tasks.add_task(
+                pipeline.run_pipeline, task_id, value, req.style_id, req.voice, current_user["id"],
+                req.portrait_id, req.speech_rate, req.scene_media_ids, req.mode_id, req.template_id,
+            )
+    except Exception:
+        db.refund_credit(current_user["id"], count)
+        raise
+    return BatchGenerateResponse(task_ids=task_ids, credits_used=count, rejected=rejected)
+
+
 @app.get("/api/tasks/{task_id}", response_model=TaskStatus)
 def get_task(task_id: str):
-    task = pipeline.TASKS.get(task_id)
+    task = pipeline.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
+    generation = db.get_generation_task(task_id) or {}
 
     video_url = None
     if task.get("status") == "done" and task.get("video_path"):
         rel_path = os.path.relpath(task["video_path"], pipeline.STORAGE_DIR)
-        video_url = f"/storage/{rel_path}"
+        video_url = f"/storage/{rel_path.replace(os.sep, '/')}"
 
     return TaskStatus(
         task_id=task_id,
@@ -309,20 +425,24 @@ def get_task(task_id: str):
         error=task.get("error"),
         qc=task.get("qc"),
         is_real_tts=task.get("is_real_tts"),
+        tts_provider=task.get("tts_provider"),
         content_source=task.get("content_source"),
+        mode_id=generation.get("mode_id"),
+        template_id=generation.get("template_id"),
     )
 
 
 @app.post("/api/extract", response_model=ExtractResponse)
 def extract_video(req: ExtractRequest):
     """
-    提取抖音/快手/视频号分享内容的文案+视频信息。
+    提取抖音/快手/视频号分享内容的文案+视频信息，并附带本地启发式结构拆解。
     【如实说明】目前只实现了抖音，快手/视频号会返回 501，不是bug，
     见 video_extract.py 文件顶部说明。这类接口依赖对方平台页面结构，
     随时可能因平台调整而失效，失败时会返回明确的错误信息而不是假数据。
     """
     try:
         result = video_extract.extract_from_share_text(req.share_text)
+        result["structure"] = video_extract.analyze_caption_structure(result.get("caption", ""))
         return ExtractResponse(**result)
     except NotImplementedError as e:
         raise HTTPException(status_code=501, detail=str(e))
@@ -333,14 +453,8 @@ def extract_video(req: ExtractRequest):
 @app.get("/api/history")
 def get_history(current_user: dict = Depends(get_current_user)):
     """
-    生成历史记录列表 —— 从 db.generation_tasks 表读取该用户的历史请求记录，
-    并检查对应的视频文件是否存在于磁盘，拼出可访问的下载地址。
-
-    【如实说明】这里只读取了最近20条（db.list_user_tasks的limit参数），
-    没有做分页。另外任务的"实时状态"（running/done/failed）来自内存的
-    pipeline.TASKS字典，如果服务重启过，之前任务的实时状态会丢失（但历史
-    记录本身因为存在SQLite里不会丢），这种情况下该条历史记录的video_url
-    仍然能按磁盘文件是否存在来判断，不受内存状态丢失影响。
+    生成历史记录 —— 从 SQLite 读取，联查持久化状态（task_states），
+    服务重启后仍能看到 done/failed 状态，不再依赖内存字典。
     """
     tasks = db.list_user_tasks(current_user["id"])
     results = []
@@ -353,6 +467,10 @@ def get_history(current_user: dict = Depends(get_current_user)):
             "task_id": t["task_id"],
             "text": t["text"],
             "style_id": t["style_id"],
+            "mode_id": t.get("mode_id"),
+            "template_id": t.get("template_id"),
+            "status": t.get("status"),
+            "error": t.get("error"),
             "created_at": t["created_at"],
             "video_url": video_url,
         })
@@ -361,4 +479,4 @@ def get_history(current_user: dict = Depends(get_current_user)):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "ai_disclosure": ai_disclosure.DISCLOSURE_TEXT}
