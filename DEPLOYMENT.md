@@ -689,3 +689,61 @@ REDIS_URL=redis://127.0.0.1:6379/0
 - 配置后登录/兑换限速改用 Redis 计数（`INCR` + `EXPIRE` + `TTL`），多 worker / 多机共享；
 - 需要 `pip install redis`；未安装或连不上时打印日志并**回退进程内存**，不会拒绝正常请求；
 - 说明：沙盒环境没有 Redis，Redis 后端只用假客户端做了单测，**未在真实 Redis 上验证**。
+
+## 代码质量护栏（CI / lint / 依赖锁定）
+
+这一节讲的是"怎么防止改坏"，部署时不需要额外操作，但**开发与合并 PR 时必须过**。
+
+### CI 跑什么（`.github/workflows/ci.yml`）
+
+| 任务 | 内容 | 失败含义 |
+|---|---|---|
+| 后端 · lint | `ruff check app tests` | 有未定义名/未用导入/语法级问题、导入顺序乱 |
+| 后端 · 语法 | `python -m compileall -q app tests` | 有文件编译不过（语法错误、缩进错） |
+| 后端 · 单测 | `python -m unittest discover -s tests` | 行为回归（当前 **196** 例） |
+| 前端 · 类型 | `npx tsc --noEmit` | 类型不匹配 |
+
+刻意**不跑** `next build` 和真渲染：前者与 `tsc` 高度重叠且要 2~3 分钟（本地还会覆盖 dev 的 `.next` 造成 500），
+后者需要 FFmpeg + 中文字体 + 几分钟，放在部署前的验收清单里按需手工执行。
+
+本地等价命令：
+
+```bash
+cd backend && pip install ruff && ruff check app tests && python -m compileall -q app tests && python -m unittest discover -s tests
+cd ../frontend && npx tsc --noEmit
+```
+
+### 依赖锁定
+
+`frontend/package-lock.json` 已入库，部署/CI 请用 `npm ci`（而不是 `npm install`），否则每次装出的依赖树可能不同：
+
+```bash
+cd frontend && npm ci --no-audit --no-fund && npm run build
+```
+
+### ruff 规则为何只开一小撮
+
+`backend/pyproject.toml` 只启用 `E4/E7/E9/F/I`。这是有意的：风格类规则（行宽、命名、docstring）一次性套到一个
+上万行的老仓库上，会产生几千行纯格式 diff，把真正的逻辑修改淹掉，评审时反而看不清。等结构收敛后再逐步加规则。
+
+### `POST /api/extract` 现在需要登录
+
+它会让**服务端出站**去抓抖音页面，匿名可用等于给任何人一个免费代理（耗资源、会把出口 IP 打脏、也是 SSRF 探测面）。
+前端 `SourcePicker` 已自动带 `Authorization`；如果你自己写了脚本调这个接口，需要加：
+
+```bash
+curl -X POST http://localhost:8000/api/extract \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <登录拿到的 access_token>" \
+  -d '{"share_text":"..."}'
+```
+
+新增护栏测试 `backend/tests/test_api_auth_coverage.py` 会遍历所有 `/api` 写方法检查鉴权依赖，
+以后新加接口忘了 `Depends(get_current_user)` 会直接 CI 失败。
+
+### 渲染不再阻塞 API（性能相关）
+
+`pipeline` 里的逐帧绘制（Pillow）、FFmpeg 编码、音频拼接、ASR 对齐已统一改成 `asyncio.to_thread(...)`。
+**表现**：渲染期间 `/api/health`、登录、任务状态轮询都不再卡住。
+回归测试 `backend/tests/test_pipeline_nonblocking.py`（心跳推进 + 线程名双断言）。
+注意：这只是"不卡"，**没有提高吞吐** —— 单机仍然一次只跑有限条视频，真正的水平扩展需要把渲染拆成独立 worker（见评审报告 P1 待办）。

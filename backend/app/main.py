@@ -13,30 +13,66 @@ import shutil
 import traceback
 import uuid
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header, UploadFile, File, Request, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .schemas import (
-    GenerateRequest, GenerateResponse, BatchGenerateRequest, BatchGenerateResponse,
-    TaskStatus, ExtractRequest, ExtractResponse,
-    RegisterRequest, LoginRequest, AuthResponse, UserInfo,
-    PortraitUploadResponse,
-    CreateOrderRequest, CreateOrderResponse, AdminStats, UserUsageStats,
-    RedeemRequest, RedeemResponse,
-    SceneMediaUploadResponse,
-    ExpandSkillRequest, ExpandSkillResponse,
-    ScriptBatchRequest, ScriptBatchResponse, ScriptImportRequest, ScriptImportResponse,
-)
 from . import (
-    pipeline, video_extract, db, auth, portrait_matting, payment, content_moderation,
-    config, alipay_service, creation_modes, video_skills, templates, voice_catalog, tts, ai_disclosure,
+    admin_console,
+    ai_disclosure,
+    alipay_service,
+    auth,
     batch_factory,
+    config,
+    content_moderation,
+    creation_modes,
+    credit_rules,
+    db,
+    dialog_rules,
+    media_auth,
+    payment,
+    pipeline,
+    portrait_matting,
+    quota_rules,
+    redeem_rules,
+    security,
+    security_headers,
+    templates,
+    text_layout,
+    tts,
+    video_extract,
+    video_skills,
+    voice_catalog,
 )
-from .styles import list_styles, get_style
-from . import (admin_console, credit_rules, dialog_rules, media_auth, quota_rules, redeem_rules,
-               security, security_headers, text_layout)
+from .schemas import (
+    AdminStats,
+    AuthResponse,
+    BatchGenerateRequest,
+    BatchGenerateResponse,
+    CreateOrderRequest,
+    CreateOrderResponse,
+    ExpandSkillRequest,
+    ExpandSkillResponse,
+    ExtractRequest,
+    ExtractResponse,
+    GenerateRequest,
+    GenerateResponse,
+    LoginRequest,
+    PortraitUploadResponse,
+    RedeemRequest,
+    RedeemResponse,
+    RegisterRequest,
+    SceneMediaUploadResponse,
+    ScriptBatchRequest,
+    ScriptBatchResponse,
+    ScriptImportRequest,
+    ScriptImportResponse,
+    TaskStatus,
+    UserInfo,
+    UserUsageStats,
+)
+from .styles import get_style, list_styles
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -230,8 +266,9 @@ async def upload_scene_media(
     media_id = uuid.uuid4().hex[:12]
     path = os.path.join(SCENE_MEDIA_DIR, f"{media_id}.png")
     content = await file.read()
-    from PIL import Image
     import io
+
+    from PIL import Image
     try:
         img = Image.open(io.BytesIO(content)).convert("RGB")
     except Exception:
@@ -671,9 +708,12 @@ def get_task(task_id: str, current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/extract", response_model=ExtractResponse)
-def extract_video(req: ExtractRequest):
+def extract_video(req: ExtractRequest, current_user: dict = Depends(get_current_user)):
     """
     提取抖音/快手/视频号分享内容的文案+视频信息，并附带本地启发式结构拆解。
+
+    需要登录：这个接口会让服务端出站去抓第三方页面，匿名可用等于给任何人一个
+    "拿我们服务器 IP 去刷抖音"的免费代理，既耗资源也容易把我们自己的出口 IP 打脏。
     【如实说明】目前只实现了抖音，快手/视频号会返回 501，不是bug，
     见 video_extract.py 文件顶部说明。这类接口依赖对方平台页面结构，
     随时可能因平台调整而失效，失败时会返回明确的错误信息而不是假数据。

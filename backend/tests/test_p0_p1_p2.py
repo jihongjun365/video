@@ -20,9 +20,21 @@ if BACKEND_DIR not in sys.path:
 
 from PIL import Image
 
-from app import ai_disclosure, config, content_moderation, creation_modes, db, ffmpeg_export, pipeline, templates, tts, video_extract
-from app.hyperframes_renderer import render_hyperframes_frame, render_ai_disclosure_label as hf_label
-from app.renderer import render_ai_disclosure_label as simple_label, get_font
+from app import (
+    ai_disclosure,
+    config,
+    content_moderation,
+    creation_modes,
+    db,
+    ffmpeg_export,
+    pipeline,
+    templates,
+    tts,
+    video_extract,
+)
+from app.hyperframes_renderer import render_ai_disclosure_label as hf_label
+from app.hyperframes_renderer import render_hyperframes_frame
+from app.renderer import render_ai_disclosure_label as simple_label
 
 TEST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
@@ -290,6 +302,7 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["credits_used"], 1)
         task = self.client.get(f"/api/tasks/{r.json()['task_id']}", headers=self.headers).json()
+        self.assertEqual(task["task_id"], r.json()["task_id"])
         gen = db.get_generation_task(r.json()["task_id"])
         self.assertEqual(gen["style_id"], "hyperframes_explainer")
         self.assertEqual(gen["mode_id"], "motion_explainer")
@@ -323,7 +336,8 @@ class MigrationAndErrorFormatTests(unittest.TestCase):
         with patch.object(db, "DB_PATH", old_db):
             db.init_db()
             from fastapi.testclient import TestClient
-            from app import main, auth
+
+            from app import auth, main
             client = TestClient(main.app, raise_server_exceptions=False)
             headers = {"Authorization": f"Bearer {auth.create_token('u1', 'legacy@test.com')}"}
             for path in ("/api/health", "/api/styles", "/api/templates", "/api/voices",

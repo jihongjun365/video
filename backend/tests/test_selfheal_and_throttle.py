@@ -12,15 +12,13 @@ import time
 import unittest
 import uuid
 
-from fastapi.testclient import TestClient
-
 from tests.admin_helper import CsrfTestClient, login_admin
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from app import admin_console, auth, db, security  # noqa: E402
+from app import auth, db, security  # noqa: E402
 from app.main import app  # noqa: E402
 
 ADMIN_EMAIL = "selfheal-admin@example.com"
@@ -108,8 +106,8 @@ class SelfHealTests(unittest.TestCase):
 
     def test_admin_system_page_and_manual_reap(self):
         os.environ["ADMIN_EMAILS"] = ADMIN_EMAIL
-        admin = (db.get_user_by_email(ADMIN_EMAIL)
-                 or db.create_user(ADMIN_EMAIL, auth.hash_password(PASSWORD)))
+        # 确保白名单管理员账号存在（存在即复用）
+        db.get_user_by_email(ADMIN_EMAIL) or db.create_user(ADMIN_EMAIL, auth.hash_password(PASSWORD))
         client = CsrfTestClient(app)
         login_admin(client, ADMIN_EMAIL, PASSWORD)
         page = client.get("/admin/system")

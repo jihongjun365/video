@@ -13,15 +13,13 @@ import sys
 import unittest
 import uuid
 
-from fastapi.testclient import TestClient
-
 from tests.admin_helper import CsrfTestClient, login_admin
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from app import admin_console, auth, db, dialog_rules, redeem_rules  # noqa: E402
+from app import auth, db, dialog_rules, redeem_rules  # noqa: E402
 from app.main import app  # noqa: E402
 
 ADMIN_EMAIL = "rules-test-admin@example.com"

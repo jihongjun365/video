@@ -286,3 +286,33 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 - **用户可删除自己的视频**：历史记录每条带「删除」按钮，调用 `DELETE /api/tasks/{id}`（只能删自己的、进行中的不允许删），同时清理成片与中间产物目录，释放磁盘。
 - **换背景色**：用户端右上角「背景色」提供 墨黑 / 石墨 / 午夜蓝 / 深林绿 / **羊皮色（浅色）** 五套主题，写 localStorage 并在首屏脚本里恢复，刷新不闪。浅色主题不是简单反色：原先硬编码的输入框底色、危险色、遮罩/阴影全部收进 CSS 变量，羊皮色下把金色压深、正文换深墨，关键文字对比度均 ≥ 4.5:1。
 - **限速可接 Redis**：配置 `REDIS_URL` 后登录/兑换限速自动改用 Redis 计数（多 worker / 多机共享），没装 `redis` 包或连不上时自动回退进程内存，不会因限速组件挂掉而拒绝正常请求。
+
+### 工程质量护栏 + 项目内 AI Skills（本轮重构）
+
+之前这个仓库最大的问题不是"写错了"，而是**没有任何自动护栏**：没有 CI、没有 lint、没有 lockfile，
+回归全靠人记得跑命令；仓库里还混着 `.versions/`（旧版副本）和 `.metadata/`（外部文档工具的临时文件），
+`grep` 会命中"已经不存在的实现"，排查问题时反复误导。
+
+- **CI（`.github/workflows/ci.yml`）**：每次 push / PR 自动跑 ① 后端 `ruff check` ② `compileall` ③ 全量单测
+  ④ 前端 `tsc --noEmit`。这四步都在分钟级，改坏了在 push 时就能看到红叉，而不是等用户在浏览器里点出来。
+- **Ruff 规则集（`backend/pyproject.toml`）**：只开"一定能判对"的 `E4/E7/E9/F/I`（未定义名、未用导入/变量、重复定义、导入顺序），
+  **刻意不开启风格类规则** —— 这个仓库是多人多轮迭代出来的，一次性重排会产生几千行无意义 diff，把真正的修改淹掉。
+  首轮跑出 65 个真实问题（25 个未用导入、6 个未用变量、5 个空 f-string 等），已清零；其中 4 个"未用变量"被改成**真断言**
+  （例如"CSRF 被拒后余额不能变"），而不是简单删掉。
+- **可复现依赖**：补上 `frontend/package-lock.json`，CI 用 `npm ci`。之前没有 lockfile，每次装出来的依赖树可能不同。
+- **清理死代码**：删除 `.versions/`（28 个旧版文件）、`.metadata/`（23 个临时文件）、零引用的 `ExtractPanel.tsx`（它还有一份漏鉴权的 `/api/extract` 调用）。
+- **项目内 AI Skills（`.claude/skills/`）**：按 [anthropics/skills](https://github.com/anthropics/skills) 规范装入
+  `webapp-testing`（Playwright 驱动本地前后端做真实浏览器验收）与 `frontend-design`（前端视觉基线，Apache-2.0，许可文件随附），
+  并自研 `project-code-review`（四视角评审 + 三条红线 + 提交与验证规范）。详见 `.claude/skills/README.md`。
+- **本轮由此发现并修掉的两个 P1**：
+  1. `/api/extract` **匿名可用** —— 任何人能让我们的服务器出站去抓第三方页面（免费代理 / 出口 IP 被封 / SSRF 探测面）。
+     现在要求登录，并新增**结构化护栏** `test_api_auth_coverage.py`：遍历所有 `/api` 写方法检查依赖树里有没有 `get_current_user`，
+     白名单只允许「注册 / 登录 / 支付回调」三个。故意去掉鉴权会让测试立刻变红（已验证）。
+  2. **渲染阻塞事件循环** —— `pipeline` 是 `async def`，但逐帧 Pillow 绘制、FFmpeg 编码、音频拼接、ASR 对齐全是同步阻塞调用，
+     一条视频渲染期间整个 API 都被冻住（健康检查、登录、状态轮询全排队）。现在统一 `await asyncio.to_thread(...)`，
+     并新增 `test_pipeline_nonblocking.py`：渲染期间心跳协程必须继续推进、渲染线程名必须 ≠ 主线程。
+     退回同步写法两条断言会立刻失败（已验证）。
+
+> 完整评审报告（四个视角、P0/P1/P2 分级、证据到行号、下一轮顺序）见 `docs/CODE_REVIEW_2026-12-31.md`。
+> 如实说明：那四遍评审是**同一个模型**分四次独立跑完，不是四个不同厂商的模型交叉打分；
+> 多模型交叉评审需要额外的模型接口凭证，价值在于模型偏差不同、能多抓长尾问题。

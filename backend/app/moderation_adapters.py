@@ -17,6 +17,7 @@ import base64
 import json
 import os
 
+
 def _cfg(key: str, default: str = "") -> str:
     """每次调用时读取环境变量，避免导入时机与环境变化不同步"""
     return os.environ.get(key, default).strip()
@@ -42,7 +43,7 @@ def moderate_tencent(text: str) -> dict:
         from tencentcloud.common import credential
         from tencentcloud.common.profile.client_profile import ClientProfile
         from tencentcloud.common.profile.http_profile import HttpProfile
-        from tencentcloud.tms.v20201229 import tms_client, models
+        from tencentcloud.tms.v20201229 import models, tms_client
     except ImportError as e:
         raise ModerationAdapterUnavailable("缺少官方 SDK，请安装 tencentcloud-sdk-python-tms") from e
 

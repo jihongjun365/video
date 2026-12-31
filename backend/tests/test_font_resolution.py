@@ -29,6 +29,7 @@ class BundledFontTests(unittest.TestCase):
 
     def test_bundled_font_can_measure_and_draw_chinese(self):
         from PIL import Image, ImageDraw, ImageFont
+
         from app.text_layout import measure_width, safe_text
 
         # 直接按路径加载，绕过 renderer 的字体缓存，避免污染其他测试

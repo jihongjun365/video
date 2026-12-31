@@ -73,6 +73,8 @@ class CsrfTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 403)
         self.assertIn("CSRF", resp.text)
         self.assertNotEqual(db.get_settings("credit.").get("credit.default"), "9")
+        # 被拒的写操作不能有任何副作用（余额也不能动）
+        self.assertEqual(db.get_user_by_id(self.admin["id"])["credits"], before)
 
     def test_post_with_wrong_token_rejected(self):
         resp = self.client.post("/admin/credits/default", data={"cost": "9", "csrf": "forged"},

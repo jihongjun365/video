@@ -12,11 +12,11 @@ renderer.py 本身完全不感知具体风格的视觉细节，只读 StylePack 
 把 render_scene_frame() 的实现从 Pillow 换成 React 组件渲染。
 """
 import os
-import math
+
 from PIL import Image, ImageDraw, ImageFont
 
-from .text_layout import measure_width, safe_text, single_line
 from .styles import StylePack
+from .text_layout import measure_width, safe_text, single_line
 
 # 仓库自带的兜底中文字体（SIL OFL 1.1，见 backend/assets/fonts/README.md）。
 # 系统字体优先，只有都找不到时才用它，因此不会改变已部署环境的观感。

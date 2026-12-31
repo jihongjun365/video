@@ -77,7 +77,7 @@ export default function SourcePicker({
     try {
       const data = await apiFetch<ExtractResult>("/api/extract", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ share_text: shareText }),
       });
       setExtractResult(data);

@@ -12,11 +12,10 @@ import os
 import shutil
 import uuid
 
-from . import script_builder, text_layout, tts, ffmpeg_export, db, ai_disclosure, creation_modes
-from . import asr_alignment
-from .renderer import render_video_frames
+from . import ai_disclosure, asr_alignment, creation_modes, db, ffmpeg_export, script_builder, text_layout, tts
 from .hyperframes_renderer import render_hyperframes_video_frames
-from .styles import get_style, StylePack
+from .renderer import render_video_frames
+from .styles import StylePack, get_style
 
 STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "storage")
 os.makedirs(STORAGE_DIR, exist_ok=True)
@@ -122,10 +121,13 @@ async def _run_hyperframes_pipeline(
     scene_script["scenes"][0]["duration_ms"] = tts_result["duration_ms"] + 500
 
     frames_dir = os.path.join(task_dir, "frames")
-    render_hyperframes_video_frames(scene_script, style, frames_dir)
+    # 逐帧绘制是 CPU 密集的同步代码，必须丢到线程池：
+    # 否则整个 asyncio 事件循环会被一条视频卡住，期间连 /api/health 都要排队。
+    await asyncio.to_thread(render_hyperframes_video_frames, scene_script, style, frames_dir)
 
     out_path = os.path.join(task_dir, "output.mp4")
-    ffmpeg_export.export_video(
+    await asyncio.to_thread(
+        ffmpeg_export.export_video,
         frames_glob=os.path.join(frames_dir, "frame_%06d.png"),
         fps=scene_script["fps"],
         audio_path=tts_result["audio_path"],
@@ -133,7 +135,7 @@ async def _run_hyperframes_pipeline(
         metadata=metadata,
     )
     shutil.rmtree(frames_dir, ignore_errors=True)  # 导出成功后清理逐帧PNG，节省磁盘
-    qc_result = ffmpeg_export.probe_video(out_path)
+    qc_result = await asyncio.to_thread(ffmpeg_export.probe_video, out_path)
     qc_result["tts"] = _summarize_tts([tts_result])
     db.update_task_state(task_id, **{
         "status": "done",
@@ -175,8 +177,8 @@ async def _run_simple_pipeline(
         if not scene_media_images:
             scene_media_images = None
 
-    # ① 文案 -> 分镜脚本
-    scene_script = script_builder.build_scene_script(text, style.style_id)
+    # ① 文案 -> 分镜脚本（纯 CPU 计算，丢线程池）
+    scene_script = await asyncio.to_thread(script_builder.build_scene_script, text, style.style_id)
 
     # ② 逐场景生成配音，并用真实音频时长校正该场景字幕时间戳
     scene_audio_paths = []
@@ -199,7 +201,9 @@ async def _run_simple_pipeline(
             scene["raw_text"], total_duration_ms=tts_result["duration_ms"]
         )
         # ②' 真实配音已生成：有本地 ASR 时用它做强制对齐 + 配音质检，否则保持估算
-        align = _asr_align_scene(scene["raw_text"], tts_result["audio_path"], tts_result["duration_ms"])
+        align = await asyncio.to_thread(
+            _asr_align_scene, scene["raw_text"], tts_result["audio_path"], tts_result["duration_ms"]
+        )
         if align["words"]:
             scene["subtitle_words"] = align["words"]
         asr_reports.append(align["report"])
@@ -207,15 +211,19 @@ async def _run_simple_pipeline(
 
     # ③ 拼接所有场景的音频为一条完整音轨
     full_audio_path = os.path.join(task_dir, "full_audio.wav")
-    _concat_audio(scene_audio_paths, full_audio_path)
+    await asyncio.to_thread(_concat_audio, scene_audio_paths, full_audio_path)
 
-    # ④ 渲染所有帧
+    # ④ 渲染所有帧（CPU 密集，丢线程池，避免卡住事件循环）
     frames_dir = os.path.join(task_dir, "frames")
-    render_video_frames(scene_script, style, frames_dir, portrait_rgba=portrait_rgba, scene_media_images=scene_media_images)
+    await asyncio.to_thread(
+        render_video_frames, scene_script, style, frames_dir,
+        portrait_rgba=portrait_rgba, scene_media_images=scene_media_images,
+    )
 
-    # ⑤ FFmpeg 编码导出（含 AI 隐式标识元数据）
+    # ⑤ FFmpeg 编码导出（含 AI 隐式标识元数据；子进程调用同样不占事件循环）
     out_path = os.path.join(task_dir, "output.mp4")
-    ffmpeg_export.export_video(
+    await asyncio.to_thread(
+        ffmpeg_export.export_video,
         frames_glob=os.path.join(frames_dir, "frame_%06d.png"),
         fps=scene_script["fps"],
         audio_path=full_audio_path,
@@ -225,7 +233,7 @@ async def _run_simple_pipeline(
     shutil.rmtree(frames_dir, ignore_errors=True)
 
     # ⑥ 质检（含字幕对齐方式与配音质检结论，如实标注，不夸大）
-    qc_result = ffmpeg_export.probe_video(out_path)
+    qc_result = await asyncio.to_thread(ffmpeg_export.probe_video, out_path)
     qc_result["subtitle_alignment"] = "asr" if "asr" in subtitle_alignment_modes else "estimated"
     qc_result["asr"] = _summarize_asr_reports(asr_reports)
     qc_result["tts"] = _summarize_tts(tts_results)

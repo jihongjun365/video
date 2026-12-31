@@ -34,7 +34,6 @@ class TextLayoutTests(unittest.TestCase):
     def test_measure_width_never_raises_on_multiline(self):
         from PIL import ImageDraw
         draw = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-        width = text_layout.measure_width(draw, MULTILINE, None) if False else None
         # 用一个真实字体测量（不依赖中文字体，DejaVu 有拉丁字形）
         from PIL import ImageFont
         font = ImageFont.load_default()
@@ -102,6 +101,7 @@ class RendererMultilineTests(unittest.TestCase):
     def test_full_simple_pipeline_render_with_multiline_script(self):
         """原始故障复现：多行文案走完整分镜 + 逐帧渲染，不再抛 ValueError"""
         import tempfile
+
         from app import renderer
         from app.styles import get_style
 

@@ -25,7 +25,22 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import auth, content_moderation, credit_rules, csrf, db, dialog_rules, quota_rules, redeem_rules, rbac, security, security_headers, totp, tts, creation_modes
+from . import (
+    auth,
+    content_moderation,
+    creation_modes,
+    credit_rules,
+    csrf,
+    db,
+    dialog_rules,
+    quota_rules,
+    rbac,
+    redeem_rules,
+    security,
+    security_headers,
+    totp,
+    tts,
+)
 from .styles import list_styles
 
 admin_app = FastAPI(title="运营管理端", docs_url=None, redoc_url=None, openapi_url=None)
@@ -890,9 +905,9 @@ def security_page(request: Request, saved: str = Query(""), error: str = Query("
 
     if secret:
         status = (
-            f'<div class="ok">已启用两步验证（TOTP）。登录时需要额外输入 6 位动态码。</div>'
-            f'<form method="post" action="/admin/security/disable">'
-            f'<button class="ghost" type="submit">停用两步验证</button></form>'
+            '<div class="ok">已启用两步验证（TOTP）。登录时需要额外输入 6 位动态码。</div>'
+            '<form method="post" action="/admin/security/disable">'
+            '<button class="ghost" type="submit">停用两步验证</button></form>'
         )
     else:
         new_secret = request.query_params.get("secret") or ""
@@ -922,9 +937,9 @@ def security_page(request: Request, saved: str = Query(""), error: str = Query("
 
     body = f"""
 <h1>安全设置</h1><div class="sub">账号：{e(email)} · 角色：{e(rbac.role_label(role))}</div>
-{f'<div class="ok">已保存</div>' if saved else ''}
+{'<div class="ok">已保存</div>' if saved else ''}
 {f'<div class="err">{e(error)}</div>' if error else ''}
-{f'<div class="warn">当前部署要求所有管理员启用两步验证（ADMIN_2FA_REQUIRED=1），未启用前只能停留在本页。</div>' if required else ''}
+{'<div class="warn">当前部署要求所有管理员启用两步验证（ADMIN_2FA_REQUIRED=1），未启用前只能停留在本页。</div>' if required else ''}
 <div class="card">{status}</div>
 <div class="note" style="margin-top:14px">
 密钥丢失时在服务器执行 <code>python -m app.totp reset {e(email)}</code> 可清除绑定（需 shells 权限）。

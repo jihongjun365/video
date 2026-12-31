@@ -1,6 +1,5 @@
 """TinyASR 接入的纯逻辑部分验证：强制对齐、配音质检、缺失原生库时的诚实降级"""
 import array
-import json
 import os
 import sys
 import tempfile

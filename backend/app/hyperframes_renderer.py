@@ -17,11 +17,12 @@ HyperFrames 风格元素渲染器 —— 对应 PRD 第九章验证过的"知识
 """
 import math
 import os
+
 from PIL import Image, ImageDraw, ImageFont
 
 from .ai_disclosure import DISCLOSURE_TEXT
-from .text_layout import measure_width, safe_text, single_line
 from .renderer import get_font as _get_cn_font  # 复用 renderer.py 已解析好的中文字体路径（仅字体路径）
+from .text_layout import measure_width, safe_text, single_line
 
 
 def ease_out(t: float) -> float:

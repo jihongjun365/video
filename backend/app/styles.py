@@ -5,7 +5,6 @@
 不需要改动 renderer.py 里的渲染主流程。
 """
 from dataclasses import dataclass
-from typing import Optional
 
 
 @dataclass

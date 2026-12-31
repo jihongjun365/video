@@ -7,9 +7,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-
-from tests.admin_helper import CsrfTestClient, login_admin
+from tests.admin_helper import CsrfTestClient
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:

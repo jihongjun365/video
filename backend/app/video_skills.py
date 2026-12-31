@@ -18,7 +18,6 @@
 LLM时，会老实地把用户输入原样返回（不假装扩写了），并在返回结果里标注
 expanded=False，前端应该据此提示用户"未启用AI扩写，建议自己把文案写完整"。
 """
-import json
 import os
 
 try:

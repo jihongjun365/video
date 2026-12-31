@@ -140,6 +140,10 @@
 | 任务状态持久化（P0） | ✅ 已实现并测试 | `db.task_states` 取代 `pipeline.TASKS` 内存字典，重启不丢状态、多 worker 可读同一状态 |
 | 多行文案渲染 | ✅ 三层防御 + 探针回归 | Pillow 的 `textlength()` 遇 `\n` 必抛 ValueError。现三层拦：① 入口（`/api/generate`、批量、`batch_factory`、`pipeline.run_task`）走 `text_layout.sanitize_text()`，C0/C1/DEL/U+2028-9/零宽字符全压平；② `measure_width()` 按最长行取宽且 catch-all 兜底，绝不抛；③ 所有 `draw.text` 走 `safe_text()`。`tests/test_multiline_regression.py` 给 Pillow 打探针，漏一个元素就变红 |
 | 中文字体解析 | ✅ 系统字体优先 + 仓库兜底 | `FONT_CANDIDATES` 末位指向自带 `backend/assets/fonts/NotoSansCJK-Bold.ttc`（OFL 1.1，~730KB）：精简容器/CI 没有 CJK 字体时也能出片，缺失时报错明确指出是字体文件被裁剪；`tests/test_font_resolution.py` 验证测量与绘制 |
+| 工程护栏（CI/lint/依赖锁定） | ✅ 本轮新增 | `.github/workflows/ci.yml` 跑后端 `ruff` + `compileall` + 196 单测、前端 `tsc --noEmit`；`backend/pyproject.toml` 只开能判对的 `E4/E7/E9/F/I`（避免数千行格式 diff 淹掉真实修改）；补 `frontend/package-lock.json` 并用 `npm ci`；清理 `.versions/`、`.metadata/`、死组件共 54 个文件 |
+| 写接口鉴权护栏 | ✅ 本轮新增 | `tests/test_api_auth_coverage.py` 遍历所有 `/api` 写方法、递归检查依赖树是否含 `get_current_user`；白名单仅 register/login/alipay-notify，且会校验条目真实存在。本轮据此修掉 `/api/extract` 匿名可用（服务端出站抓第三方页面） |
+| 渲染不阻塞事件循环 | ✅ 本轮修复 | `pipeline` 内 Pillow 逐帧、FFmpeg 编码、音频拼接、ASR 对齐改 `asyncio.to_thread`；回归 `tests/test_pipeline_nonblocking.py`（心跳推进 + 线程名双断言）。**只是不卡，没提高吞吐** |
+| 渲染 worker 化（水平扩展） | ❌ 未做 | 渲染仍跑在 API 进程的 BackgroundTasks 里，单机吞吐被 CPU 钉死；`MAX_ACTIVE_TASKS` 是"别把唯一机器打死"的保命措施。需 Redis 队列 + 独立渲染容器（评审报告列为下一轮 P1） |
 | 抖音文案结构拆解（P1） | ⚠️ 本地启发式已测试 | `analyze_caption_structure` 返回 `is_heuristic=true` 与原创提醒；真实抖音请求未验证 |
 | 日产100条批量工厂 | ✅ 逻辑与 API 测试通过 | `batch_factory.py` 100 篇确定性模板组合（明确非AI）+ TXT/CSV 导入清洗 + 前端自动分批排产/队列满等待/CSV导出；真实 100 条视频渲染端到端仍受沙盒无 FFmpeg 限制 |
 

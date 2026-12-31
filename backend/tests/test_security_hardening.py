@@ -15,9 +15,9 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from app import auth, config, db, pipeline, quota_rules, rbac, security, totp  # noqa: E402
+from app import auth, db, pipeline, quota_rules, rbac, security, totp  # noqa: E402
 from app.main import app  # noqa: E402
-from tests.admin_helper import CsrfTestClient, login_admin, _TOKEN_RE  # noqa: E402
+from tests.admin_helper import CsrfTestClient, login_admin  # noqa: E402
 
 PASSWORD = "test123456"
 ADMIN_EMAIL = "hard-admin@example.com"
@@ -167,7 +167,6 @@ class RbacTests(unittest.TestCase):
         login_admin(client, OPS_EMAIL, PASSWORD)
         ok = client.post("/admin/credits/default", data={"cost": "7"}, follow_redirects=False)
         self.assertEqual(ok.status_code, 303)
-        order = db.create_order
         target = _user(USER_EMAIL)
         order_id = uuid.uuid4().hex[:12]
         db.create_order(order_id, target["id"], "starter", 990, 10, "mock")

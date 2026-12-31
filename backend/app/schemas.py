@@ -1,8 +1,9 @@
 """
 Pydantic 请求/响应模型
 """
+from typing import Literal, Optional
+
 from pydantic import BaseModel, Field
-from typing import Optional, Literal
 
 
 class GenerateRequest(BaseModel):

@@ -13,7 +13,7 @@ import os
 import sys
 import unittest
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
@@ -41,7 +41,6 @@ class ProbeMixin:
         hits: list[str] = []
 
         def probe_textlength(self, text, *args, **kwargs):
-            self_outer = None
             if isinstance(text, str) and ("\n" in text or "\r" in text):
                 hits.append(text)
                 raise AssertionError(f"textlength 收到多行文本: {text!r}")
@@ -167,8 +166,9 @@ class ApiEntrySanitizeTests(unittest.TestCase):
     """API 入口清洗：多行文案提交后不应该在任务里留下换行"""
 
     def test_generate_task_text_has_no_newlines(self):
-        from fastapi.testclient import TestClient
         from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
 
         from app import auth, db
         from app.main import app

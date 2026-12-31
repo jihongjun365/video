@@ -13,7 +13,6 @@
 可以直接走支付宝/微信支付的网页端扫码支付（俗称"当面付"/"Native支付"），
 对接流程比小程序支付简单。
 """
-import time
 import uuid
 
 from . import db

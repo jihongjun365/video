@@ -80,6 +80,7 @@ class FactoryApiFlowTests(unittest.TestCase):
         self.pipe_patch.start()
 
         from fastapi.testclient import TestClient
+
         from app import main
         self.client = TestClient(main.app)
         r = self.client.post("/api/auth/register", json={"email": "factory@test.com", "password": "123456"})

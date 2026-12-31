@@ -26,7 +26,6 @@ Piper 分支的代码按 `piper-tts==1.9.3` 的公开 API（`PiperVoice.load` / 
 import asyncio
 import base64
 import os
-import shutil
 import struct
 import subprocess
 import wave
