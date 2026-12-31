@@ -415,6 +415,18 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   line-height: 1.6;
 }
 .plan-summary strong { color: var(--accent-2); }
+/* 气口时间轴：绿色保留 / 灰色剪掉，一眼看出剪了哪几段 */
+.cut-timeline {
+  display: flex;
+  height: 10px;
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 8px 0 6px;
+  background: var(--input-bg);
+}
+.cut-timeline .seg { display: block; height: 100%; }
+.cut-timeline .seg.keep { background: var(--accent-2); opacity: 0.75; }
+.cut-timeline .seg.cut { background: var(--line); }
 
 /* ---------- 任务与成片 ---------- */
 .group-label { font-size: 11px; color: var(--muted); margin: 12px 0 7px; font-weight: 600; }

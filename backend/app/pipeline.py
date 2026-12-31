@@ -96,7 +96,9 @@ async def run_talking_head(
         caps = talking_head_service.require_ready()
         resolved = talking_head.resolve_options((options or {}).get("preset"), options)
 
+        db.update_task_state(task_id, stage="读取视频信息")
         info = await asyncio.to_thread(talking_head_service.probe_source, source_file)
+        db.update_task_state(task_id, stage="检测气口（静音区间）")
         silences = await asyncio.to_thread(
             talking_head_service.detect_silences,
             source_file, resolved["noise_db"], resolved["min_silence_s"],
@@ -125,6 +127,7 @@ async def run_talking_head(
                     "本次只出剪辑成片。字幕需要词级时间戳，纯靠音量检测做不出来"
                 )
             else:
+                db.update_task_state(task_id, stage="语音识别（生成字幕）")
                 words, provider = await asyncio.to_thread(
                     talking_head_service.transcribe_words, source_file, task_dir
                 )
@@ -156,6 +159,7 @@ async def run_talking_head(
             json.dump(plan, f, ensure_ascii=False, indent=2)
 
         # ③ 裁切（+ 可选烧字幕）；AI 标识写入文件头，与其它导出路径一致
+        db.update_task_state(task_id, stage="裁剪合成" + ("并烧入字幕" if srt_path else ""))
         metadata = ai_disclosure.build_video_metadata(task_id, "talking_head")
         out_path = os.path.join(task_dir, "output.mp4")
         await asyncio.to_thread(
@@ -172,6 +176,7 @@ async def run_talking_head(
             )
 
         # ④ 质检：成片时长/分辨率/是否真的写进了 AI 标识
+        db.update_task_state(task_id, stage="质检")
         qc: dict = {}
         try:
             qc = await asyncio.to_thread(ffmpeg_export.probe_video, out_path)
@@ -198,6 +203,7 @@ async def run_talking_head(
         }
         db.update_task_state(task_id, **{
             "status": "done",
+            "stage": None,
             "video_path": out_path,
             "qc": qc,
             "content_source": "user_recording",
@@ -205,7 +211,7 @@ async def run_talking_head(
 
     except Exception as e:
         heartbeat.cancel()
-        db.update_task_state(task_id, status="failed", error=f"一键剪辑失败：{e}")
+        db.update_task_state(task_id, status="failed", stage=None, error=f"一键剪辑失败：{e}")
         if user_id and credits_used > 0:
             db.refund_credit(user_id, credits_used)
 

@@ -101,7 +101,8 @@ def init_db() -> None:
                 tts_provider TEXT,
                 updated_at REAL NOT NULL,
                 payload_json TEXT,
-                claimed_by TEXT
+                claimed_by TEXT,
+                stage TEXT
             )
         """)
         conn.execute("""
@@ -128,7 +129,7 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE generation_tasks ADD COLUMN {col} {col_def}")
 
         state_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_states)").fetchall()}
-        for col, col_def in (("payload_json", "TEXT"), ("claimed_by", "TEXT")):
+        for col, col_def in (("payload_json", "TEXT"), ("claimed_by", "TEXT"), ("stage", "TEXT")):
             if col not in state_cols:
                 conn.execute(f"ALTER TABLE task_states ADD COLUMN {col} {col_def}")
 
@@ -232,7 +233,9 @@ def create_task_state(task_id: str) -> dict:
 
 def update_task_state(task_id: str, **fields) -> None:
     """只更新允许的字段，qc 字典序列化为 JSON"""
-    allowed = {"status", "video_path", "error", "qc", "is_real_tts", "content_source", "tts_provider"}
+    # stage：给用户看的"现在做到哪一步"（检测气口 / 识别字幕 / 裁剪合成 / 质检），
+    # 长视频一剪就是几十秒，只给 pending/running 两个状态等于让人盯着一动不动
+    allowed = {"status", "video_path", "error", "qc", "is_real_tts", "content_source", "tts_provider", "stage"}
     items = {("qc_json" if k == "qc" else k): v for k, v in fields.items() if k in allowed}
     if not items:
         return
@@ -271,6 +274,24 @@ def stale_task_seconds() -> int:
     except ValueError:
         value = 1800
     return max(120, value)
+
+
+def has_active_task_for_source(source_id: str) -> bool:
+    """
+    是否还有排队/进行中的任务在用这条原片（用于拒绝删除原片）。
+
+    payload_json 里就存着 source_id，直接 LIKE 匹配即可；只查 pending/running 两种状态，
+    量很小（队列本来就不该长），不需要为它单独建表或索引。
+    """
+    if not source_id:
+        return False
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM task_states "
+            "WHERE status IN ('pending', 'running') AND payload_json LIKE ?",
+            (f'%{source_id}%',),
+        ).fetchone()
+    return bool(row and row["c"])
 
 
 def active_task_count(stale_seconds: int | None = None) -> int:

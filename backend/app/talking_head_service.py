@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import uuid
 
@@ -160,6 +161,17 @@ def save_source(content: bytes, filename: str, user_id: str) -> dict:
     with open(_meta_path(source_id), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
     return meta
+
+
+def delete_source(source_id: str) -> bool:
+    """删掉一条原片目录（含 meta）。返回是否真的删掉了东西。"""
+    if not re.fullmatch(r"[0-9a-f]{12}", source_id or ""):
+        return False
+    path = source_dir(source_id)
+    if not os.path.isdir(path):
+        return False
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.exists(path)
 
 
 def read_meta(source_id: str) -> dict | None:

@@ -39,6 +39,7 @@ type Plan = {
 type TaskView = {
   task_id: string;
   status: "pending" | "running" | "done" | "failed";
+  stage?: string | null;
   video_url?: string | null;
   error?: string | null;
   qc?: { talking_head?: Record<string, unknown> } | null;
@@ -49,6 +50,30 @@ const PRESET_LABELS: Record<string, string> = {
   standard: "标准 · 口播默认",
   aggressive: "激进 · 节奏型短视频",
 };
+
+/** 气口可视化：按比例画出"保留（绿）/ 剪掉（灰）"的时间轴，比只给一个百分比直观 */
+function CutTimeline({ plan }: { plan: Plan }) {
+  const total = Math.max(1, plan.source.duration_ms);
+  const marks: { start: number; end: number; cut: boolean }[] = [];
+  let cursor = 0;
+  for (const gap of plan.silences) {
+    if (gap.start_ms > cursor) marks.push({ start: cursor, end: gap.start_ms, cut: false });
+    marks.push({ start: gap.start_ms, end: gap.end_ms, cut: true });
+    cursor = Math.max(cursor, gap.end_ms);
+  }
+  if (cursor < total) marks.push({ start: cursor, end: total, cut: false });
+  return (
+    <div className="cut-timeline" title="绿色=保留，灰色=剪掉的气口">
+      {marks.map((m, i) => (
+        <span
+          key={i}
+          className={m.cut ? "seg cut" : "seg keep"}
+          style={{ width: `${((m.end - m.start) / total) * 100}%` }}
+        />
+      ))}
+    </div>
+  );
+}
 
 function formatMs(ms: number) {
   const total = Math.max(0, ms) / 1000;
@@ -184,6 +209,40 @@ export default function TalkingHeadPanel({
     }
   }
 
+  async function handleDownloadSrt(taskId: string) {
+    try {
+      // 下载要走 Authorization 头，浏览器直接点 <a href> 带不上 token，
+      // 所以先 fetch 成 blob 再触发下载
+      const res = await fetch(`/api/tasks/${taskId}/subtitles`, { headers: authHeaders });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+        throw new Error(body.detail || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${taskId}.srt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDeleteSource() {
+    if (!sourceId) return;
+    try {
+      await apiFetch(`/api/talking_head/source/${sourceId}`, { method: "DELETE", headers: authHeaders });
+      setSourceId(null);
+      setFileName("");
+      setPlan(null);
+      setTask(null);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
   const ready = Boolean(caps?.ready);
   const canBurnSubtitles = Boolean(caps?.burn_subtitles && caps?.asr?.available);
 
@@ -218,7 +277,14 @@ export default function TalkingHeadPanel({
         disabled={uploading || !ready}
       />
       {uploading && <p className="muted-xs">上传中…</p>}
-      {sourceId && <p className="muted-xs">已上传：{fileName}（源片 ID {sourceId}）</p>}
+      {sourceId && (
+        <p className="muted-xs">
+          已上传：{fileName}（源片 ID {sourceId}）{" "}
+          <button type="button" className="link-btn" onClick={handleDeleteSource}>
+            删除原片
+          </button>
+        </p>
+      )}
 
       <p className="field-label">02 · 剪多狠</p>
       <div className="chip-row">
@@ -269,6 +335,7 @@ export default function TalkingHeadPanel({
             原片 {formatMs(plan.source.duration_ms)} → 剪后 <strong>{formatMs(plan.kept_ms)}</strong>
             （剪掉 {(plan.cut_ratio * 100).toFixed(1)}%，{plan.silences.length} 个气口 / {plan.cut_count} 刀）
           </p>
+          <CutTimeline plan={plan} />
           <p className="muted-xs">
             分辨率 {plan.source.width}×{plan.source.height} · {plan.source.fps.toFixed(1)}fps
             {plan.subtitle_available ? " · 会烧入字幕" : ` · 不加字幕（${plan.subtitle_reason || "不可用"}）`}
@@ -294,7 +361,12 @@ export default function TalkingHeadPanel({
       {task && (
         <div className="task-card">
           <p>
-            任务 {task.task_id} · {task.status === "done" ? "已完成" : task.status === "failed" ? "失败" : "处理中"}
+            任务 {task.task_id} ·{" "}
+            {task.status === "done"
+              ? "已完成"
+              : task.status === "failed"
+                ? "失败"
+                : task.stage || "排队中"}
           </p>
           {task.status === "done" && task.video_url && (
             <>
@@ -302,6 +374,11 @@ export default function TalkingHeadPanel({
               <a className="btn-secondary small" href={task.video_url} download>
                 下载成片
               </a>
+              {Boolean((task.qc?.talking_head as any)?.subtitle?.burned) && (
+                <button type="button" className="btn-secondary small" onClick={() => handleDownloadSrt(task.task_id)}>
+                  下载 SRT 字幕
+                </button>
+              )}
             </>
           )}
           {task.qc?.talking_head && (

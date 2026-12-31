@@ -277,5 +277,79 @@ class TaskRouterTests(unittest.TestCase):
         self.assertEqual(captured["source_id"], "abcdefabcdef")
 
 
+class SourceLifecycleTests(unittest.TestCase):
+    """源片的生命周期：上传落地 → 归属校验 → 允许删除；正被任务使用时拒绝删除"""
+
+    def setUp(self):
+        import uuid
+
+        self.uid = uuid.uuid4().hex[:8]
+        self.source_id = None
+
+    def tearDown(self):
+        from app import talking_head_service
+
+        if self.source_id:
+            talking_head_service.delete_source(self.source_id)
+
+    def test_save_and_read_and_delete(self):
+        from app import talking_head_service
+
+        meta = talking_head_service.save_source(b"fake-mp4-bytes", "我的口播.mp4", f"user_{self.uid}")
+        self.source_id = meta["source_id"]
+        self.assertTrue(os.path.exists(talking_head_service.source_path(self.source_id)))
+        read_back = talking_head_service.read_meta(self.source_id)
+        self.assertEqual(read_back["user_id"], f"user_{self.uid}")
+        self.assertEqual(read_back["filename"], "我的口播.mp4")
+        self.assertTrue(talking_head_service.delete_source(self.source_id))
+        self.assertFalse(os.path.exists(talking_head_service.source_dir(self.source_id)))
+        self.assertIsNone(talking_head_service.read_meta(self.source_id))
+
+    def test_invalid_source_id_is_rejected(self):
+        from app import talking_head_service
+
+        self.assertIsNone(talking_head_service.read_meta("../../etc/passwd"))
+        self.assertIsNone(talking_head_service.read_meta("not-a-hex-id"))
+        self.assertFalse(talking_head_service.delete_source("../../etc"))
+
+    def test_unsupported_extension_rejected(self):
+        from app import talking_head_service
+
+        with self.assertRaises(talking_head_service.SourceError):
+            talking_head_service.save_source(b"x", "voice.mp3", "u1")
+
+    def test_active_task_blocks_deletion(self):
+        """正被排队/进行中任务使用的原片不能被删（否则那条任务会莫名失败）"""
+        from app import db, talking_head_service
+
+        meta = talking_head_service.save_source(b"bytes", "a.mp4", f"user_{self.uid}")
+        self.source_id = meta["source_id"]
+        task_id = f"thlive{self.uid}"
+        db.create_task_state(task_id)
+        db.enqueue_render_task(task_id, {"kind": "talking_head", "task_id": task_id,
+                                         "source_id": self.source_id})
+        self.assertTrue(db.has_active_task_for_source(self.source_id))
+
+        db.update_task_state(task_id, status="done")
+        self.assertFalse(db.has_active_task_for_source(self.source_id))
+        self.assertTrue(talking_head_service.delete_source(self.source_id))
+
+
+class StageProgressTests(unittest.TestCase):
+    """stage 是给用户看的"现在做到哪一步"，必须能写能读能清空"""
+
+    def test_stage_roundtrip(self):
+        import uuid
+
+        from app import db
+
+        task_id = f"stage{uuid.uuid4().hex[:8]}"
+        db.create_task_state(task_id)
+        db.update_task_state(task_id, stage="检测气口（静音区间）")
+        self.assertEqual(db.get_task_state(task_id)["stage"], "检测气口（静音区间）")
+        db.update_task_state(task_id, stage=None, status="done")
+        self.assertIsNone(db.get_task_state(task_id)["stage"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ import uuid
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import (
@@ -786,6 +786,27 @@ async def generate(
     return GenerateResponse(task_id=task_id, credits_used=cost)
 
 
+@app.delete("/api/talking_head/source/{source_id}")
+def talking_head_delete_source(
+    source_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    删掉自己上传的原片（成片不受影响）。
+
+    原片默认不会随任务自动清理（用户可能想换档位重剪），但长期不清理会把磁盘吃满，
+    所以给一个显式入口。**正在剪辑的任务不允许删**：删了会让那条任务在读到源片时失败，
+    对用户来说是莫名其妙的报错，不如直接拒绝并告诉他等一会儿。
+    """
+    from . import talking_head_service
+
+    meta, _ = _talking_head_source(source_id, current_user["id"])
+    if db.has_active_task_for_source(source_id):
+        raise HTTPException(status_code=409, detail="这条原片正在剪辑中，请等任务结束后再删除")
+    talking_head_service.delete_source(source_id)
+    return {"deleted": True, "source_id": meta["source_id"]}
+
+
 @app.post("/api/generate/batch", response_model=BatchGenerateResponse)
 async def generate_batch(
     req: BatchGenerateRequest,
@@ -879,9 +900,34 @@ def get_task(task_id: str, current_user: dict = Depends(get_current_user)):
         is_real_tts=task.get("is_real_tts"),
         tts_provider=task.get("tts_provider"),
         content_source=task.get("content_source"),
+        stage=task.get("stage"),
         mode_id=generation.get("mode_id"),
         template_id=generation.get("template_id"),
     )
+
+
+@app.get("/api/tasks/{task_id}/subtitles")
+def get_task_subtitles(task_id: str, current_user: dict = Depends(get_current_user)):
+    """
+    下载成片对应的 SRT 字幕文件（真人口播一键剪辑会生成它）。
+
+    为什么单独给一个下载口：字幕是**可复用资产** —— 平台自带字幕识别不好用、
+    或者用户想自己改顺序/换字体时，手里有一份 SRT 比重新识别一遍省事。
+    没生成字幕（未启用 ASR、或字幕没烧上）时返回 404 并说明原因，不给空文件。
+    """
+    task = pipeline.get_task(task_id)
+    generation = db.get_generation_task(task_id) or {}
+    is_owner = generation.get("user_id") == current_user["id"]
+    if not task or (not is_owner and current_user["email"] not in ADMIN_EMAILS):
+        raise HTTPException(status_code=404, detail="任务不存在")
+    srt_path = os.path.join(pipeline.STORAGE_DIR, task_id, "subtitles.srt")
+    if not os.path.exists(srt_path):
+        reason = ((task.get("qc") or {}).get("talking_head") or {}).get("subtitle", {}).get("reason")
+        raise HTTPException(
+            status_code=404,
+            detail="这条任务没有字幕文件" + (f"：{reason}" if reason else "（不是真人口播任务，或未启用语音识别）"),
+        )
+    return FileResponse(srt_path, media_type="text/plain; charset=utf-8", filename=f"{task_id}.srt")
 
 
 @app.post("/api/extract", response_model=ExtractResponse)

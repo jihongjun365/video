@@ -48,6 +48,7 @@ class TaskStatus(BaseModel):
     is_real_tts: Optional[bool] = None
     tts_provider: Optional[str] = None
     content_source: Optional[str] = None  # "llm" 或 "heuristic"，仅 hyperframes_explainer 风格会返回
+    stage: Optional[str] = None  # 进行中的阶段（检测气口/识别字幕/裁剪合成/质检），结束为 None
     mode_id: Optional[str] = None
     template_id: Optional[str] = None
     ai_disclosure: bool = True  # 导出文件默认带显式+隐式AI标识（见 ai_disclosure.py）
