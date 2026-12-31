@@ -13,3 +13,5 @@ tests/
 .metadata/
 .versions/
 Dockerfile
+# TinyASR 上游源码树（几百 MB，构建产物通过 volume 挂载）
+native/tinyasr/

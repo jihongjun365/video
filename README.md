@@ -212,3 +212,7 @@ npm run dev
 `backend/app/moderation_adapters.py` 直接对接腾讯云天御 TMS（`MODERATION_PROVIDER=tencent_tms`）与阿里云内容安全增强版（`aliyun_green`），不需要再自己部署 HTTP 网关；官方 SDK 免费，云端 API 有新用户免费额度（腾讯云 TMS 3000 条 / 15 天，足够日产 100 条试用；之后约 7.5 元/月；阿里云增强版 7.5 元/万次约 2.25 元/月）。`Review` 与未识别返回结构一律 fail-closed。完整价格对比、来源与配置步骤见 `DEPLOYMENT.md` 末节；适配器已用 SDK 桩测试覆盖，真实云账号联调需部署方自测。
 
 验证：`backend` 26 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过。
+
+### 本地语音识别（TinyASR）：字幕对齐 + 配音质检
+
+[TinyASR](https://github.com/dkaraush/tinyasr) 是**离线、免费、Apache-2.0 可商用**的 ASR 模型（中文 35.5 MiB，自带词级时间戳）。它是「语音→文字」，**不能当 TTS 用**，因此接在 TTS 之后：用真实时间轴把字幕对齐到配音（替代按字数估算），并用「转写 vs 原文」的相似度自动发现念错/截断/静音（写入 `qc.asr`）。字幕文字仍取原文，只借用它的时间轴；未编译原生库时如实降级并在 `qc.subtitle_alignment` 标记 `estimated`。启用：`bash scripts/build_tinyasr.sh`（需 Rust）。

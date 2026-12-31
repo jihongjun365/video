@@ -13,6 +13,7 @@ services:
       - backend_storage:/app/storage
       - ./backend/models:/app/models   # 挂载人像抠图模型文件目录
       - ./backend/keys:/app/keys        # 挂载支付宝密钥文件目录
+      - ./backend/native:/app/native    # 挂载 TinyASR 本地识别库与中文模型（scripts/build_tinyasr.sh 生成）
     restart: unless-stopped
     healthcheck:
       # 后端是否真的在监听 8000；启动检查失败退出时 docker compose ps 会显示 unhealthy/restarting

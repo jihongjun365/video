@@ -158,3 +158,68 @@ CONTENT_MODERATION_API_KEY=
 改用阿里云时设 `MODERATION_PROVIDER=aliyun_green` 并填 `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（RAM 子账号授权 `AliyunYundunGreenWebFullAccess`），默认服务为 `query_security_check`，按所选 Service 核对返回字段。
 
 **诚实说明**：适配器字段依据官方文档实现并用单元测试覆盖了 Pass / Block / Review / 未识别结构的判定逻辑，但当前环境没有真实云账号密钥，**未做真实 API 联调**；首次上线请先用控制台免费额度跑一条测试文案确认返回值。腾讯云 `Review`（需人工复核）与阿里云 `high`/`medium` 均按不通过处理，不会静默放行。
+
+---
+
+## 本地语音识别 TinyASR：让字幕真正对齐配音（免费、可商用、离线）
+
+### 先说明一件事：TinyASR 不是 TTS
+
+[TinyASR](https://github.com/dkaraush/tinyasr) 是 **ASR（语音 → 文字）**，它不会「说话」，
+所以**不能替换 `tts.py` 里的配音引擎**（edge-tts / 商业 TTS 网关）。项目里它接在 **TTS 之后**：
+听 TTS 合成出来的音频，返回每个词的真实起止时间，用来
+
+1. **字幕逐字对齐**：原先 `script_builder.estimate_word_timestamps` 是按字数等比分配时间戳，
+   中文语速不均匀（标点停顿、数字、中英混读）会导致高亮漂移；现在用真实时间轴回填。
+2. **配音质检**：100 条/天自动出片时，自动发现「念错/串词/截断/大段静音」这类事故，
+   结果写进 `qc.asr`（相似度、告警）。
+
+### 为什么选它
+
+| 维度 | 说明 |
+|---|---|
+| 费用 | 完全免费、离线推理，无按次计费 |
+| 许可 | Apache-2.0（代码与模型），**可商用** |
+| 体积 | 中文模型 `zh.tzf` 35.5 MiB（INT4 Zipformer），内存约 120 MiB |
+| 速度 | 官方数据约为实时速度的 50~150 倍，一条 60 秒口播远小于 1 秒 |
+| 中文精度 | FLEURS CER 10.0 / Common Voice 17 CER 13.1 —— 所以**字幕文字仍取原文，只借它的事件轴**（强制对齐），不用它的错字 |
+| 模型来源 | 官方仓库自带 `models/zh.tzf.gz` 与 `silero_vad.onnx.gz`，**不依赖 Hugging Face**，大陆可直接从 GitHub 拉取 |
+
+### 启用步骤
+
+```bash
+cd /www/wwwroot/taopupu.mingboai.com/olw/video
+# 1. 需要 Rust 工具链（一次性）
+curl https://sh.rustup.rs -sSf | sh -s -- -y && source "$HOME/.cargo/env"
+# 2. 编译静态库 + 链接 C 薄壳 + 解压中文模型
+bash scripts/build_tinyasr.sh
+# 3. 依赖 backend/native 目录被挂载进容器（docker-compose.yml 已配好）
+docker compose up -d --force-recreate backend
+```
+
+成功后新任务的 `qc` 里会出现：
+
+```json
+"subtitle_alignment": "asr",
+"asr": {"enabled": true, "scenes": 4, "min_similarity": 0.93, "warnings": [], "notes": []}
+```
+
+未编译/未找到模型时**不会报错中断出片**，而是如实降级：
+
+```json
+"subtitle_alignment": "estimated",
+"asr": {"enabled": false, "notes": ["未启用本地语音识别（TinyASR 未编译或未找到模型），字幕时间戳为按字数估算"]}
+```
+
+### 如实说明（未验证的部分）
+
+- 官方只发布 Rust 静态库（`rlib` + `staticlib`）+ C 头文件，**没有 CLI、没有 Python 绑定**。
+  本仓库新增了 `backend/native/tinyasr_cli.c` 薄壳与 `scripts/build_tinyasr.sh`，
+  Python 侧用 ctypes 调用链接出的 `libtinyasr_cli.so`。
+- **当前开发环境没有 Rust 工具链，真实推理链路没有跑通过**。已验证的是：
+  C 薄壳能对着官方 `include/tinyasr.h` 无警告编译、对齐/质检逻辑有单元测试、
+  库缺失时明确降级而不是假装成功。
+- 首次部署后请先跑一条 30 秒文案，检查 `qc.asr.min_similarity` 是否在 0.8 以上；
+  若明显偏低，多半是 `TINYASR_LANG` 与模型不匹配（中文用 `zh`）。
+- 同一套 `transcribe_audio()` 也可用于「拆解爆款视频」：把 `video_extract` 拿到的无水印地址
+  用 ffmpeg 抽音轨后转写，得到真实口播文案（当前只取到了视频描述文字，尚未接入，属下一步）。

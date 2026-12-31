@@ -23,3 +23,9 @@ backend/storage/*
 
 # 系统文件
 .DS_Store
+
+# TinyASR 本地语音识别（二进制与模型不入库，用 scripts/build_tinyasr.sh 生成）
+backend/native/tinyasr/
+backend/native/*.so
+backend/native/*.a
+backend/native/models/

@@ -12,6 +12,7 @@ import shutil
 import uuid
 
 from . import script_builder, tts, ffmpeg_export, db, ai_disclosure, creation_modes
+from . import asr_alignment
 from .renderer import render_video_frames
 from .hyperframes_renderer import render_hyperframes_video_frames
 from .styles import get_style, StylePack
@@ -148,6 +149,8 @@ async def _run_simple_pipeline(
     scene_audio_paths = []
     any_real_tts = False
     tts_provider = "silence_fallback"
+    asr_reports: list[dict | None] = []
+    subtitle_alignment_modes: list[str] = []
     for idx, scene in enumerate(scene_script["scenes"]):
         audio_out = os.path.join(task_dir, f"scene_{idx}.mp3")
         tts_result = await tts.synthesize_speech(
@@ -160,6 +163,12 @@ async def _run_simple_pipeline(
         scene["subtitle_words"] = script_builder.estimate_word_timestamps(
             scene["raw_text"], total_duration_ms=tts_result["duration_ms"]
         )
+        # ②' 真实配音已生成：有本地 ASR 时用它做强制对齐 + 配音质检，否则保持估算
+        align = _asr_align_scene(scene["raw_text"], tts_result["audio_path"], tts_result["duration_ms"])
+        if align["words"]:
+            scene["subtitle_words"] = align["words"]
+        asr_reports.append(align["report"])
+        subtitle_alignment_modes.append(align["mode"])
 
     # ③ 拼接所有场景的音频为一条完整音轨
     full_audio_path = os.path.join(task_dir, "full_audio.wav")
@@ -180,8 +189,10 @@ async def _run_simple_pipeline(
     )
     shutil.rmtree(frames_dir, ignore_errors=True)
 
-    # ⑥ 质检
+    # ⑥ 质检（含字幕对齐方式与配音质检结论，如实标注，不夸大）
     qc_result = ffmpeg_export.probe_video(out_path)
+    qc_result["subtitle_alignment"] = "asr" if "asr" in subtitle_alignment_modes else "estimated"
+    qc_result["asr"] = _summarize_asr_reports(asr_reports)
 
     db.update_task_state(task_id, **{
         "status": "done",
@@ -203,3 +214,41 @@ def _concat_audio(audio_paths: list[str], out_path: str) -> None:
     inputs = [ffmpeg_lib.input(p) for p in audio_paths]
     joined = ffmpeg_lib.concat(*inputs, v=0, a=1)
     joined.output(out_path).overwrite_output().run(quiet=True)
+
+
+def _asr_align_scene(text: str, audio_path: str, duration_ms: int) -> dict:
+    """
+    用本地 TinyASR 给单场景配音做「强制对齐 + 质检」。
+    未编译原生库、模型缺失或推理失败时**不抛异常、不假装成功**：
+    返回 words=None 且 mode="estimated"，由调用方保留按字数估算的时间戳，
+    并把真实原因写进 qc.asr.notes 供排查。
+    """
+    try:
+        from . import asr_tinyasr
+
+        if not asr_tinyasr.is_available():
+            return {"words": None, "mode": "estimated", "report": None}
+        asr_words = asr_tinyasr.transcribe_audio(audio_path)
+        words = asr_alignment.align_script_to_words(text, asr_words, total_duration_ms=duration_ms)
+        report = asr_alignment.qa_report(text, asr_words, audio_duration_ms=duration_ms)
+        if not words:
+            return {"words": None, "mode": "estimated", "report": {**report, "notes": ["ASR 未返回可用时间戳"]}}
+        return {"words": words, "mode": "asr", "report": report}
+    except Exception as e:  # noqa: BLE001 —— 对齐失败不能拖垮出片
+        return {"words": None, "mode": "estimated", "report": {"notes": [f"本地 ASR 不可用/失败：{e}"]}}
+
+
+def _summarize_asr_reports(reports: list[dict | None]) -> dict:
+    usable = [r for r in reports if r]
+    if not usable:
+        return {"enabled": False, "notes": ["未启用本地语音识别（TinyASR 未编译或未找到模型），字幕时间戳为按字数估算"]}
+    sims = [r.get("similarity") for r in usable if isinstance(r.get("similarity"), (int, float))]
+    warnings = [w for r in usable for w in (r.get("warnings") or [])]
+    notes = [n for r in usable for n in (r.get("notes") or [])]
+    return {
+        "enabled": True,
+        "scenes": len(usable),
+        "min_similarity": round(min(sims), 4) if sims else None,
+        "warnings": warnings,
+        "notes": notes,
+    }
