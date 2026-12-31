@@ -47,7 +47,11 @@ echo "================ 5. 连通性 ================"
 echo "宿主机 8000："
 curl -sS -m 3 -i http://127.0.0.1:8000/api/health 2>&1 | head -n 8 || true
 echo "前端容器内访问 backend:8000："
-docker compose exec -T frontend wget -qO- -T 3 http://backend:8000/api/health 2>&1 | head -n 5 || true
+if docker compose version >/dev/null 2>&1; then
+  docker compose exec -T frontend wget -qO- http://backend:8000/api/health 2>&1 | head -n 5 || true
+else
+  echo "（未安装 docker compose v2 插件，跳过容器内网检查；可直接执行 docker-compose exec -T frontend wget -qO- http://backend:8000/api/health）"
+fi
 
 echo
 echo "================ 建议修复顺序 ================"
