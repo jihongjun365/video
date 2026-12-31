@@ -88,6 +88,10 @@ TTS 降级链、持久化状态机与原子批量扣额度、FastAPI 注册/单�
 
 ### 修复的既有缺陷
 
+- 未捕获异常以前返回 Starlette 纯文本 `Internal Server Error`，导致前端 `res.json()` 报
+  `Unexpected token 'I', "Internal S"... is not valid JSON`；现已加全局异常处理器统一返回 JSON
+  `{"detail": "服务器内部错误，请查看后端日志"}` 并在服务端打印堆栈；前端也统一使用
+  `frontend/lib/api.ts` 安全解析非 JSON 响应并显式提示。
 - `POST /api/upload_portrait` 原先缺少 `return`，会导致响应模型校验失败；现已修复。
 - 简单风格生成失败时原先在内部吞掉异常，导致用户被扣额度却不退款；现统一由 `run_pipeline` 处理并退额度。
 - 前端 `page.tsx` 原有 JSX 引号转义错误与 `VideoResult` 类型不匹配（TS 编译失败）；现已修复并通过 `tsc --noEmit`。

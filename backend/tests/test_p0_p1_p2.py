@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -259,6 +260,55 @@ class ApiFlowTests(unittest.TestCase):
         self.assertFalse(resp.json()["matting_applied"])
         self.assertTrue(resp.json()["portrait_id"])
 
+
+
+class MigrationAndErrorFormatTests(unittest.TestCase):
+    """旧版数据库升级 + 500 响应必须是 JSON（避免前端 res.json() 崩溃）"""
+
+    def test_old_db_migration_and_json_error_response(self):
+        tmp = tempfile.mkdtemp()
+        old_db = os.path.join(tmp, "legacy.db")
+        conn = sqlite3.connect(old_db)
+        conn.executescript("""
+            CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL, credits INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
+            CREATE TABLE generation_tasks (task_id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                text TEXT NOT NULL, style_id TEXT NOT NULL, created_at REAL NOT NULL);
+            CREATE TABLE orders (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, package_id TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL, credits INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                provider TEXT NOT NULL DEFAULT 'mock', provider_transaction_id TEXT, created_at REAL NOT NULL, paid_at REAL);
+            CREATE TABLE redemption_codes (code TEXT PRIMARY KEY, credits INTEGER NOT NULL,
+                max_uses INTEGER NOT NULL DEFAULT 1, used_count INTEGER NOT NULL DEFAULT 0,
+                expires_at REAL, created_at REAL NOT NULL);
+            CREATE TABLE redemption_records (id TEXT PRIMARY KEY, code TEXT NOT NULL,
+                user_id TEXT NOT NULL, redeemed_at REAL NOT NULL, UNIQUE(code, user_id));
+            INSERT INTO users VALUES ('u1','legacy@test.com','hash',5,0);
+            INSERT INTO generation_tasks VALUES ('t1','u1','旧记录','card_host',0);
+        """)
+        conn.commit()
+        conn.close()
+
+        with patch.object(db, "DB_PATH", old_db):
+            db.init_db()
+            from fastapi.testclient import TestClient
+            from app import main, auth
+            client = TestClient(main.app, raise_server_exceptions=False)
+            headers = {"Authorization": f"Bearer {auth.create_token('u1', 'legacy@test.com')}"}
+            for path in ("/api/health", "/api/styles", "/api/templates", "/api/voices",
+                         "/api/system/status", "/api/history", "/api/usage"):
+                resp = client.get(path, headers=headers)
+                self.assertEqual(resp.status_code, 200, f"{path}: {resp.text}")
+                resp.json()  # 全部必须是合法 JSON
+
+            # 注入一个必然抛异常的路由，验证全局异常处理器返回 JSON 而不是纯文本
+            @main.app.get("/_test_500")
+            def _boom():
+                raise RuntimeError("forced failure")
+
+            resp = client.get("/_test_500")
+            self.assertEqual(resp.status_code, 500)
+            self.assertEqual(resp.json()["detail"], "服务器内部错误，请查看后端日志")
+        shutil.rmtree(tmp, ignore_errors=True)
 
 if __name__ == "__main__":
     unittest.main()

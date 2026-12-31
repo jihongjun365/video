@@ -11,6 +11,7 @@ import VideoSkillPanel from "@/components/VideoSkillPanel";
 import AuthPanel from "@/components/AuthPanel";
 import TemplatePanel, { TemplateInfo } from "@/components/TemplatePanel";
 import BatchPanel from "@/components/BatchPanel";
+import { apiFetch } from "@/lib/api";
 
 type TaskStatus = {
   task_id: string;
@@ -41,6 +42,7 @@ export default function HomePage() {
   const [modeId, setModeId] = useState<string | undefined>(undefined);
   const [templateId, setTemplateId] = useState<string | undefined>(undefined);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // 登录态：token 存在 localStorage，刷新页面后尝试恢复登录状态
   const [token, setToken] = useState<string | null>(null);
@@ -49,12 +51,10 @@ export default function HomePage() {
   const [authChecked, setAuthChecked] = useState(false);
 
   useEffect(() => {
-    fetch("/api/styles")
-      .then((r) => r.json())
+    apiFetch("/api/styles")
       .then((data) => setStyles(data.styles || []))
-      .catch(() => setStyles([]));
-    fetch("/api/system/status")
-      .then((r) => r.json())
+      .catch((e) => { setStyles([]); setLoadError(`加载风格列表失败：${e.message}`); });
+    apiFetch("/api/system/status")
       .then((data) => setSystemStatus(data))
       .catch(() => setSystemStatus(null));
   }, []);
@@ -66,28 +66,32 @@ export default function HomePage() {
       setAuthChecked(true);
       return;
     }
-    fetch("/api/auth/me", { headers: { Authorization: `Bearer ${saved}` } })
-      .then((r) => {
-        if (!r.ok) throw new Error("登录已失效");
-        return r.json();
-      })
+    apiFetch("/api/auth/me", { headers: { Authorization: `Bearer ${saved}` } })
       .then((data) => {
         setToken(saved);
         setUserEmail(data.email);
         setCredits(data.credits);
       })
-      .catch(() => localStorage.removeItem("access_token"))
+      .catch((e) => {
+        if (e.status === 401) localStorage.removeItem("access_token");
+        else setLoadError(`恢复登录状态失败：${e.message}`);
+      })
       .finally(() => setAuthChecked(true));
   }, []);
 
   useEffect(() => {
     if (!taskId || !token) return;
     const timer = setInterval(async () => {
-      const res = await fetch(`/api/tasks/${taskId}`, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) return;
-      const data: TaskStatus = await res.json();
-      setTask(data);
-      if (data.status === "done" || data.status === "failed") {
+      try {
+        const data: TaskStatus = await apiFetch(`/api/tasks/${taskId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        setTask(data);
+        if (data.status === "done" || data.status === "failed") {
+          clearInterval(timer);
+        }
+      } catch (e: any) {
+        setTask({ task_id: taskId, status: "failed", error: e.message });
         clearInterval(timer);
       }
     }, 1500);
@@ -112,7 +116,7 @@ export default function HomePage() {
     setSubmitting(true);
     setTask(null);
     try {
-      const res = await fetch("/api/generate", {
+      const data = await apiFetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -124,11 +128,6 @@ export default function HomePage() {
           scene_media_ids: sceneMediaIds.length > 0 ? sceneMediaIds : undefined,
         }),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "生成请求失败");
-      }
-      const data = await res.json();
       setTaskId(data.task_id);
       setTask({ task_id: data.task_id, status: "pending" });
       setCredits((c) => (c !== null ? c - 1 : c)); // 乐观更新剩余额度，真实额度以 /api/auth/me 为准
@@ -147,6 +146,7 @@ export default function HomePage() {
     <main className="page">
       <h1>一句话生成口播视频</h1>
       <p className="subtitle">粘贴一段文案，选一种风格，AI 自动生成配音+画面+字幕</p>
+      {loadError && <div className="status-box error" style={{ marginTop: 0, marginBottom: 16 }}>{loadError}</div>}
 
       {!token ? (
         <AuthPanel onAuthed={handleAuthed} />

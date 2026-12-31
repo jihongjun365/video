@@ -9,10 +9,12 @@ FastAPI 入口 —— 提供 3 个核心接口：
 运行方式见 backend/README.md
 """
 import os
+import traceback
 import uuid
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .schemas import (
@@ -34,6 +36,15 @@ from .styles import list_styles
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
 app = FastAPI(title="一句话生成口播视频 - MVP API")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """未捕获异常也返回 JSON，避免前端 res.json() 收到纯文本 'Internal Server Error' 崩溃。
+    服务端仍打印完整堆栈，便于查日志定位真实原因。"""
+    traceback.print_exc()
+    return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请查看后端日志"})
+
 
 db.init_db()
 

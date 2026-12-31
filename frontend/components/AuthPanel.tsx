@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export default function AuthPanel({
   onAuthed,
@@ -17,13 +18,11 @@ export default function AuthPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/auth/${mode === "login" ? "login" : "register"}`, {
+      const data = await apiFetch(`/api/auth/${mode === "login" ? "login" : "register"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "操作失败");
       localStorage.setItem("access_token", data.access_token);
       onAuthed(data.access_token, data.email, data.credits);
     } catch (e: any) {

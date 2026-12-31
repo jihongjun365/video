@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type Package = { package_id: string; name: string; credits: number; amount_cents: number };
 
@@ -18,30 +19,26 @@ export default function PackagesPanel({
   const [redeemMsg, setRedeemMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/packages")
-      .then((r) => r.json())
-      .then((data) => setPackages(data.packages || []));
+    apiFetch("/api/packages")
+      .then((data) => setPackages(data.packages || []))
+      .catch(() => setPackages([]));
   }, []);
 
   async function handleBuy(packageId: string) {
     setPaying(packageId);
     try {
-      const orderRes = await fetch("/api/orders", {
+      const order = await apiFetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ package_id: packageId }),
       });
-      const order = await orderRes.json();
-      if (!orderRes.ok) throw new Error(order.detail || "下单失败");
 
       // 【仅开发/测试环境】直接调用mock_pay模拟支付成功，正式上线需要替换成真实的
       // 支付宝/微信支付扫码流程，见 backend/app/payment.py 的说明
-      const payRes = await fetch(`/api/orders/${order.order_id}/mock_pay`, {
+      const payData = await apiFetch(`/api/orders/${order.order_id}/mock_pay`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
-      const payData = await payRes.json();
-      if (!payRes.ok) throw new Error(payData.detail || "支付失败");
       onCreditsUpdated(payData.credits);
     } catch (e: any) {
       alert(e.message);
@@ -54,13 +51,11 @@ export default function PackagesPanel({
     if (!redeemCode.trim()) return;
     setRedeemMsg(null);
     try {
-      const res = await fetch("/api/redeem", {
+      const data = await apiFetch("/api/redeem", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ code: redeemCode.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "兑换失败");
       onCreditsUpdated(data.total_credits);
       setRedeemMsg(`兑换成功，获得 ${data.credits_added} 次额度`);
       setRedeemCode("");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type HistoryItem = {
   task_id: string;
@@ -16,8 +17,7 @@ export default function HistoryPanel({ token }: { token: string }) {
 
   useEffect(() => {
     if (!open) return;
-    fetch("/api/history", { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => r.json())
+    apiFetch("/api/history", { headers: { Authorization: `Bearer ${token}` } })
       .then((data) => setItems(data.history || []))
       .catch(() => setItems([]));
   }, [open, token]);

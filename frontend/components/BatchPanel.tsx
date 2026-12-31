@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type BatchSummary = {
   task_ids: string[];
@@ -40,7 +41,7 @@ export default function BatchPanel({
     setSummary(null);
     setDoneCount(0);
     try {
-      const res = await fetch("/api/generate/batch", {
+      const data = await apiFetch("/api/generate/batch", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -50,8 +51,6 @@ export default function BatchPanel({
           template_id: templateId || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "批量提交失败");
       setSummary(data);
       onCreditsUsed(data.credits_used);
       // 简单轮询已提交任务，给出完成数量提示（完整结果可在历史记录里查看/下载）
@@ -60,8 +59,7 @@ export default function BatchPanel({
         const timer = setInterval(async () => {
           const results = await Promise.all(
             data.task_ids.map((id: string) =>
-              fetch(`/api/tasks/${id}`, { headers: { Authorization: `Bearer ${token}` } })
-                .then((r) => (r.ok ? r.json() : null))
+              apiFetch(`/api/tasks/${id}`, { headers: { Authorization: `Bearer ${token}` } })
                 .catch(() => null)
             )
           );

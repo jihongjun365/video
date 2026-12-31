@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export default function ExtractPanel({ onExtracted }: { onExtracted: (caption: string) => void }) {
   const [shareText, setShareText] = useState("");
@@ -25,15 +26,11 @@ export default function ExtractPanel({ onExtracted }: { onExtracted: (caption: s
     setError(null);
     setResult(null);
     try {
-      const res = await fetch("/api/extract", {
+      const data = await apiFetch("/api/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ share_text: shareText }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || "提取失败");
-      }
       setResult(data);
     } catch (e: any) {
       setError(e.message);

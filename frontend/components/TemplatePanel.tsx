@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export type TemplateInfo = {
   template_id: string;
@@ -23,8 +24,7 @@ export default function TemplatePanel({
   const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/templates")
-      .then((r) => r.json())
+    apiFetch("/api/templates")
       .then((data) => setTemplates(data.templates || []))
       .catch(() => setTemplates([]));
   }, []);

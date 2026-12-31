@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type SkillInfo = {
   skill_id: string;
@@ -26,9 +27,9 @@ export default function VideoSkillPanel({
   const [manualMode, setManualMode] = useState(false);
 
   useEffect(() => {
-    fetch("/api/video_skills")
-      .then((r) => r.json())
-      .then((data) => setSkills(data.skills || []));
+    apiFetch("/api/video_skills")
+      .then((data) => setSkills(data.skills || []))
+      .catch(() => setSkills([]));
   }, []);
 
   async function handleExpand() {
@@ -36,13 +37,11 @@ export default function VideoSkillPanel({
     setExpanding(true);
     setPreview(null);
     try {
-      const res = await fetch("/api/expand_skill", {
+      const data = await apiFetch("/api/expand_skill", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ skill_id: selectedSkill, user_input: keywords }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "扩写失败");
       setPreview(data);
     } catch (e: any) {
       alert(e.message);
