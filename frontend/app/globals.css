@@ -404,6 +404,18 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-radius: 999px;
 }
 
+/* ---------- 真人口播一键剪辑 ---------- */
+.plan-summary {
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.plan-summary strong { color: var(--accent-2); }
+
 /* ---------- 任务与成片 ---------- */
 .group-label { font-size: 11px; color: var(--muted); margin: 12px 0 7px; font-weight: 600; }
 .task-card {

@@ -53,6 +53,20 @@ class TaskStatus(BaseModel):
     ai_disclosure: bool = True  # 导出文件默认带显式+隐式AI标识（见 ai_disclosure.py）
 
 
+class TalkingHeadPlanRequest(BaseModel):
+    """真人口播剪辑计划预览的参数。档位优先，逐项覆盖项留空就用档位默认值。"""
+    source_id: str
+    preset: str = "standard"          # gentle / standard / aggressive
+    noise_db: Optional[int] = None    # 低于这个音量算静音，底噪大的录音往上调（-30 之类）
+    min_silence_s: Optional[float] = None
+    padding_ms: Optional[int] = None  # 气口两侧留多少余量
+    min_gap_ms: Optional[int] = None  # 剪完短于这个长度的静音不剪
+
+
+class TalkingHeadRenderRequest(TalkingHeadPlanRequest):
+    burn_subtitles: bool = True       # ASR 不可用时自动降级为"只剪不烧字幕"，并在 qc 里说明原因
+
+
 class ExtractRequest(BaseModel):
     share_text: str  # 从抖音/快手/视频号APP分享出来的原始文本（含链接）
 

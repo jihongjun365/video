@@ -8,6 +8,7 @@ import SourcePicker from "./SourcePicker";
 import TaskCenter from "./TaskCenter";
 import TopUpSheet from "./TopUpSheet";
 import FactoryPanel from "./FactoryPanel";
+import TalkingHeadPanel from "./TalkingHeadPanel";
 
 function ComplianceBar({ system }: { system: BootstrapData["system"] }) {
   return (
@@ -35,7 +36,7 @@ export default function Workspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [email, setEmail] = useState(initialEmail);
   const [credits, setCredits] = useState(initialCredits);
-  const [view, setView] = useState<"create" | "factory" | "tasks">("create");
+  const [view, setView] = useState<"create" | "talking_head" | "factory" | "tasks">("create");
   const [topUpOpen, setTopUpOpen] = useState(false);
 
   // 创作表单默认值由模板/系统注册表提供，用户无需逐项配置
@@ -256,6 +257,13 @@ export default function Workspace({
         <button type="button" className={view === "create" ? "active" : ""} onClick={() => setView("create")}>
           单条创作
         </button>
+        <button
+          type="button"
+          className={view === "talking_head" ? "active" : ""}
+          onClick={() => setView("talking_head")}
+        >
+          真人口播
+        </button>
         <button type="button" className={view === "factory" ? "active" : ""} onClick={() => setView("factory")}>
           日产100条
         </button>
@@ -381,6 +389,13 @@ export default function Workspace({
 
             <TaskCenter tasks={tasks.slice(0, 3)} onRefresh={refreshHistory} />
           </>
+        ) : view === "talking_head" ? (
+          <TalkingHeadPanel
+            token={token}
+            credits={credits}
+            onCreditsChanged={setCredits}
+            onTopUp={() => setTopUpOpen(true)}
+          />
         ) : view === "factory" ? (
           <FactoryPanel
             token={token}

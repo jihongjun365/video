@@ -847,3 +847,84 @@ docker compose up -d backend && docker compose --profile worker down
 - 沙盒里只验证了**单个 worker 的全链路**（入队 → 领取 → 执行 → 失败退款），
   多副本并发只做了线程级并发领取测试，没有在真实多容器环境压测。
 - worker 进程被 `kill -9` 时，正在跑的任务会在心跳超时后被回收并退款，不是立刻察觉。
+
+## 真人口播一键剪辑：需要 FFmpeg + 中文字体（可选开启）
+
+用户上传自己拍的口播原片 → 自动剪掉换气/静音 + 生成并烧入字幕。这个功能**不是**文案生成那条链路，
+它只依赖服务器上的 FFmpeg 与字体，任何一个缺失都会在**入口处就明确拒绝**（`/api/talking_head/capabilities`
+会把缺什么写清楚），不会等用户点了才报 500。
+
+### 1. 依赖（Debian/Ubuntu 的 backend 镜像已包含，非 docker 部署请自行确认）
+
+```bash
+apt-get install -y ffmpeg fonts-noto-cjk
+```
+
+镜像里已装；如果你用的是精简镜像，务必确认三件事：`ffmpeg` 可执行、带 `silencedetect` 滤镜、
+带 `subtitles`（libass）滤镜。
+
+### 2. 自检（推荐在切换流量前跑一遍）
+
+```bash
+docker compose exec backend python scripts/verify_talking_head.py
+```
+
+它会现场合成一条「说话-静音-说话-静音-说话」的 12 秒样片，跑完整链路并报数字，期望输出：
+
+```
+[1 FFmpeg 能力] PASS  ffmpeg=True silencedetect=True libass=True
+[2 生成样片] PASS  12.00s 1080x1920 fps=30.0
+[3 静音检测] PASS  期望 [(3500, 5500), (8000, 10000)] / 实检 [(3499, 5500), (7999, 10000)]
+[4 剪辑计划] PASS  保留 8.48s / 剪掉 29.3%
+[5 真实裁切] PASS  成片 8.47s（源片 12.00s）
+[6 字幕烧制] PASS  底部亮像素=16328（有字幕像素）
+[7 中文字体] PASS  Noto Sans CJK SC @ /usr/share/fonts/opentype/noto
+```
+
+任何一项 FAIL 都会打印对应的修复建议。第 6 项是**像素检查**（字幕是白字黑边，必然在底部带出一片亮点）——
+FFmpeg 退出码为 0 不代表字幕真烧上了，所以不看退出码看像素。
+
+### 3. 配置项（都有默认值，按需覆盖）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `FFMPEG_BINARY` / `FFPROBE_BINARY` | `ffmpeg` / `ffprobe` | 二进制路径；只有 ffmpeg 没有 ffprobe 时自动用 `ffmpeg -i` 兜底读时长 |
+| `TALKING_HEAD_MAX_UPLOAD_MB` | 500 | 单条源片大小上限 |
+| `TALKING_HEAD_MAX_DURATION_S` | 1800 | 单条源片时长上限（超长的先自己剪片段） |
+| `TALKING_HEAD_CMD_TIMEOUT_S` | 1800 | 单个 FFmpeg/ASR 子进程超时 |
+| `TALKING_HEAD_SUBTITLE_FONT` | 自动探测 | 想指定字体族名时填（默认走 `renderer.get_font_path` 的解析结果） |
+| `CJK_FONT_PATH` | 空 | 没有系统字体时指向一个中文 TTF |
+| `TALKING_HEAD_ASR_CMD` | 空 | 外部 ASR 命令钩子，见下 |
+
+### 4. 字幕从哪来（两种，都不需要改代码）
+
+1. **TinyASR**（本项目已接入，`backend/native` + 模型文件就绪即可自动启用）；
+2. **外部命令**：`TALKING_HEAD_ASR_CMD='python /app/scripts/asr_words.py'`，
+   脚本收到一个 16k 单声道 wav 路径，向 stdout 打印 JSON 词表
+   （`[{"text":"你好","start":0.0,"end":0.4}, ...]`，秒或毫秒都认）。
+
+两者都没有时**不会假装有字幕**：成片只做剪辑，`qc.talking_head.subtitle.reason` 里写明原因，
+`subtitles.srt` 也不会生成。
+
+### 5. 排障
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 入口提示「这台服务器还不能做一键剪辑」 | 没装 FFmpeg 或缺 `silencedetect` | `apt-get install -y ffmpeg` 后重启 backend |
+| 字幕勾选框是灰的（libass） | FFmpeg 编译时没带 libass | 换发行版官方包（Debian/Ubuntu 的都带） |
+| 字幕勾选框是灰的（ASR） | TinyASR 未就绪且未配外部命令 | 见上面第 4 节 |
+| 一个字都没剪（剪掉 0%） | 底噪太大被当成「一直在说话」 | 用「激进」档，或在请求里把 `noise_db` 调到 -30/-28 |
+| 剪得太碎、语感被掐断 | 阈值过激 | 用「保守」档，或把 `padding_ms` 调大（如 200） |
+| 成片字幕是方块 | 字体没被 libass 找到 | 装 `fonts-noto-cjk`，或设置 `CJK_FONT_PATH`；代码已强制传 `fontsdir` 并做中文渲染校验，校验不过会直接不烧 |
+
+### 6. 边界（如实）
+
+- 沙盒验证到「真实 FFmpeg 裁切 + 真实烧字幕」（12.00s → 8.47s，成片底部帧肉眼确认是清晰中文），
+  **真实 ASR 未验证**（沙盒无模型/原生库，字幕段用 mock 词级时间戳跑通）。
+- 只测了 1080×1920@30fps 的竖屏素材；横屏/4K/可变帧率未专门验证（会按源帧率重编码）。
+- 真人口播走的是**同一条渲染队列**，所以 `WORKER_MODE=process` 对它同样生效，配额/退款规则也一致；
+  多 worker 并发压测仍未做（与「渲染 worker 化」一节同一个结论）。
+- 源片只做剪辑与字幕，**不做**内容审核预处理（它是用户自己上传的画面）；成片仍写入「AI 生成」标识元数据。
+- 上传的源片落在 `backend/storage/talking_head/<source_id>/`，成片落在 `backend/storage/<task_id>/output.mp4`。
+  源片**不会**随任务删除自动清理（用户可能想用同一条原片换档位重剪），磁盘紧张时按目录年龄手动清理即可，例如：
+  `find backend/storage/talking_head -maxdepth 1 -mtime +7 -mindepth 1 -type d -exec rm -rf {} +`

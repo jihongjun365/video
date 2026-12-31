@@ -8,6 +8,7 @@ P1 模式：创作模式通过注册表字段（accepts_portrait/accepts_scene_m
 主流程不写 `if mode_id == "xxx"` 特殊分支（见 AGENT_RULES.md 规则二）。
 """
 import asyncio
+import json
 import os
 import shutil
 import uuid
@@ -42,6 +43,171 @@ async def _heartbeat(task_id: str, interval: float = 60.0) -> None:
             db.touch_task_state(task_id)
     except asyncio.CancelledError:
         return
+
+
+async def run_task(payload: dict) -> None:
+    """
+    渲染队列的统一入口：worker 与进程内 BackgroundTasks 都调它。
+
+    payload 里的 `kind` 决定跑哪条流水线（缺省 video = 改造前的行为，老队列数据仍然能跑）：
+    - `video`：文案 → 配音 → 逐帧渲染 → FFmpeg 导出；
+    - `talking_head`：真人拍摄的源片 → 气口检测 → 裁切（+ 可选烧字幕）。
+    这样加新流水线不需要改 render_worker / 队列结构，也不会破坏已入队的旧 payload。
+    """
+    kind = (payload.get("kind") or "video").strip()
+    kwargs = {k: v for k, v in payload.items() if k != "kind"}
+    if kind == "talking_head":
+        await run_talking_head(**kwargs)
+        return
+    await run_pipeline(**kwargs)
+
+
+async def run_talking_head(
+    task_id: str, source_id: str, user_id: str | None = None, credits_used: int = 0,
+    options: dict | None = None, burn_subtitles: bool = True,
+) -> None:
+    """
+    真人口播「一键剪辑」流水线：源片是用户自己拍的，我们只做两件事 ——
+    剪掉气口（静音）和生成/烧入字幕。
+
+    与文案生成流水线的区别：
+    - 不调 TTS、不画帧，成片就是用户自己的画面，只是被剪短 + 加字幕；
+    - 因此也不碰内容审核的文本入口（没有文本输入）；但如果启用外部 ASR 生成的字幕
+      会写回文件（task_dir/subtitles.srt）供用户下载，属于可追溯的中间产物。
+
+    合规：导出时仍然写入 AI 隐式标识元数据（字幕由 AI 生成，成片属于 AI 辅助加工产物），
+    与其它路径保持一致，不做例外。
+    """
+    from . import talking_head, talking_head_service
+
+    task_dir = os.path.join(STORAGE_DIR, task_id)
+    os.makedirs(task_dir, exist_ok=True)
+    db.update_task_state(task_id, status="running")
+    heartbeat = asyncio.create_task(_heartbeat(task_id))
+
+    try:
+        meta = talking_head_service.read_meta(source_id)
+        if not meta:
+            raise ValueError("源片不存在（或已过期），请重新上传")
+        if user_id and meta.get("user_id") != user_id:
+            raise ValueError("源片不属于当前账号")
+
+        source_file = talking_head_service.source_path(source_id)
+        caps = talking_head_service.require_ready()
+        resolved = talking_head.resolve_options((options or {}).get("preset"), options)
+
+        info = await asyncio.to_thread(talking_head_service.probe_source, source_file)
+        silences = await asyncio.to_thread(
+            talking_head_service.detect_silences,
+            source_file, resolved["noise_db"], resolved["min_silence_s"],
+        )
+        keeps = talking_head.plan_keep_segments(
+            silences, info["duration_ms"],
+            min_gap_ms=resolved["min_gap_ms"], padding_ms=resolved["padding_ms"],
+        )
+
+        # ② 字幕：能烧就烧；不能烧要如实说明原因，而不是静默出一版"没字幕"的成片
+        subtitle = {"burned": False, "reason": None, "provider": None, "cue_count": 0, "srt_path": None}
+        srt_path = None
+        cues: list[dict] = []
+        if burn_subtitles:
+            if not caps["libass"]:
+                subtitle["reason"] = "服务器 FFmpeg 未编译 libass（subtitles 滤镜），无法烧字幕；本次只出剪辑成片"
+            elif not caps["subtitle_font"]:
+                # 没有可信的中文字体时宁可不出字幕：烧出来是一排豆腐块，比没字幕更糟（R6 教训）
+                subtitle["reason"] = (
+                    "未找到可用中文字体（需 fonts-noto-cjk 或 CJK_FONT_PATH），"
+                    "为避免烧出豆腐块字幕，本次不烧字幕；可参考 SRT 自行加字幕"
+                )
+            elif not caps["asr"]["available"]:
+                subtitle["reason"] = (
+                    "未启用语音识别（TinyASR 未就绪且未配置 TALKING_HEAD_ASR_CMD），无法自动生成字幕；"
+                    "本次只出剪辑成片。字幕需要词级时间戳，纯靠音量检测做不出来"
+                )
+            else:
+                words, provider = await asyncio.to_thread(
+                    talking_head_service.transcribe_words, source_file, task_dir
+                )
+                # 字幕必须跟着剪切重排时间轴，否则剪完整体错位
+                remapped = talking_head.remap_words_after_cut(words, keeps)
+                srt_text = talking_head.build_srt(remapped)
+                srt_path = talking_head_service.write_srt(srt_text, task_dir)
+                cues = talking_head.group_words_into_cues(remapped)
+                subtitle.update({
+                    "burned": bool(srt_path), "provider": provider,
+                    "cue_count": len(cues),
+                    "srt_path": srt_path, "word_count": len(remapped),
+                    "font": caps["subtitle_font"],
+                })
+                if not srt_path:
+                    subtitle["reason"] = "语音识别没有返回可用文本，本次没有字幕"
+
+        plan = {
+            "source_id": source_id,
+            "source": info,
+            "options": resolved,
+            "silences": [[s.start_ms, s.end_ms] for s in silences],
+            "keeps": keeps,
+            "kept_ms": talking_head.total_kept_ms(keeps),
+            "cut_ratio": round(talking_head.cut_ratio(keeps, info["duration_ms"]), 4),
+            "subtitle": subtitle,
+        }
+        with open(os.path.join(task_dir, "plan.json"), "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False, indent=2)
+
+        # ③ 裁切（+ 可选烧字幕）；AI 标识写入文件头，与其它导出路径一致
+        metadata = ai_disclosure.build_video_metadata(task_id, "talking_head")
+        out_path = os.path.join(task_dir, "output.mp4")
+        await asyncio.to_thread(
+            talking_head_service.render_cut,
+            source_file, out_path, keeps, info["fps"], srt_path, metadata,
+        )
+        heartbeat.cancel()
+
+        # ③' 字幕自检：FFmpeg 退出码为 0 不代表字幕真烧上了，用像素确认并写进 qc
+        if srt_path and cues:
+            check_at = cues[0]["start_ms"] / 1000 + 0.2
+            subtitle["render_check"] = await asyncio.to_thread(
+                talking_head_service.check_subtitle_pixels, out_path, check_at, task_dir
+            )
+
+        # ④ 质检：成片时长/分辨率/是否真的写进了 AI 标识
+        qc: dict = {}
+        try:
+            qc = await asyncio.to_thread(ffmpeg_export.probe_video, out_path)
+        except Exception as e:  # noqa: BLE001 —— 质检失败不该让已经剪好的成片作废
+            # 精简 FFmpeg 构建可能没有 ffprobe（完整质检要它）：退回基础探测，
+            # 至少把时长/分辨率报给用户，并说明完整质检为什么没做成
+            try:
+                out_info = await asyncio.to_thread(talking_head_service.probe_source, out_path)
+                qc = {
+                    "pass": True,
+                    "issues": [f"完整质检不可用（{e}），已退回基础探测：仅校验时长/分辨率"],
+                    "duration_sec": round(out_info["duration_ms"] / 1000, 2),
+                    "resolution": f'{out_info["width"]}x{out_info["height"]}',
+                }
+            except Exception as e2:  # noqa: BLE001
+                qc = {"pass": False, "issues": [f"质检失败：{e2}"]}
+        qc["talking_head"] = {
+            "source_duration_ms": info["duration_ms"],
+            "output_duration_ms": talking_head.total_kept_ms(keeps),
+            "cut_ratio": plan["cut_ratio"],
+            "cut_count": max(0, len(keeps) - 1),
+            "options": resolved,
+            "subtitle": {k: v for k, v in subtitle.items() if k != "srt_path"},
+        }
+        db.update_task_state(task_id, **{
+            "status": "done",
+            "video_path": out_path,
+            "qc": qc,
+            "content_source": "user_recording",
+        })
+
+    except Exception as e:
+        heartbeat.cancel()
+        db.update_task_state(task_id, status="failed", error=f"一键剪辑失败：{e}")
+        if user_id and credits_used > 0:
+            db.refund_credit(user_id, credits_used)
 
 
 async def run_pipeline(

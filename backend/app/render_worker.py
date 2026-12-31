@@ -9,7 +9,8 @@
 
 现在拆成两半：
 - **API**：只做校验、扣额度、写 `task_states(pending, payload_json)`，立刻返回 task_id；
-- **worker**（本文件）：`claim_next_task()` 原子领取 → 执行 `pipeline.run_pipeline` → 写结果。
+- **worker**（本文件）：`claim_next_task()` 原子领取 → 执行 `pipeline.run_task`（按 payload 的 kind
+  分派到文案生成或真人口播剪辑）→ 写结果。
 
 两者通过数据库通信，所以可以起 1 个 worker，也可以起 N 个；worker 挂了任务会因心跳超时
 被 `db.reap_stale_tasks()` 回收并退款，不会永远卡在 running。
@@ -67,7 +68,8 @@ def process_one(wid: str | None = None) -> bool:
     logger.info("领取任务 %s（worker=%s）", task_id, wid)
     started = time.monotonic()
     try:
-        asyncio.run(pipeline.run_pipeline(**payload))
+        # run_task 按 payload["kind"] 选流水线；老队列数据没有 kind → 走文案生成
+        asyncio.run(pipeline.run_task(payload))
     except Exception as exc:  # run_pipeline 内部已处理业务异常，这里兜住"连状态都没写成功"的情况
         logger.exception("任务 %s 执行异常", task_id)
         try:
