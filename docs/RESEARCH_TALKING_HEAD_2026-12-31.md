@@ -99,7 +99,8 @@
 
 ## 五、后续可选增强
 
-- 外部 ASR 钩子接 faster-whisper（CPU 上 `small` 就够口播字幕），比 TinyASR 好装；
+- ~~外部 ASR 钩子接 faster-whisper~~ **已提供样例脚本** `backend/scripts/asr_words.py`
+  （支持 faster-whisper / FunASR，`--check` 自检；`pip install faster-whisper` + 一行环境变量即可接上）；
 - 剪辑计划可视化（在时间轴上画出气口条），现在只给数字；
 - 口癖词（"嗯/这个/那个"）剔除：需要 ASR 词表 + 词表匹配，做法与气口类似；
 - 多语言字幕样式（行数/字号/安全区）做成管理端可配置。

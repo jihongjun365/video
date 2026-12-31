@@ -387,7 +387,8 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 - **一键成片**：`POST /api/talking_head/render` 扣 1 次额度（可用管理端改价）→ 走**与文案生成同一条队列**
   （`kind=talking_head`，`WORKER_MODE=process` 时由独立 worker 执行）；
 - **剪多狠**三档：保守（只剪 ≥400ms 停顿）/ 标准（≥180ms，默认）/ 激进（≥120ms），也可按毫秒逐项覆盖；
-- **字幕**：TinyASR（已接入）或外部命令 `TALKING_HEAD_ASR_CMD`；词级时间戳会**按剪切后的时间轴重映射**，
+- **字幕接入只要两行**：`pip install faster-whisper` + `TALKING_HEAD_ASR_CMD='python /app/scripts/asr_words.py'`
+  （样例脚本随仓库提供，支持 faster-whisper / FunASR，`--check` 可自检）；也支持内置 TinyASR。词级时间戳会**按剪切后的时间轴重映射**，
   剪掉的静音里的词直接丢弃；没有可用 ASR 时**不假装有字幕**，只在 `qc` 里说明原因；
 - **中文字体保护**：烧字幕前先用 Pillow 真渲染校验字体能出中文（R6 的豆腐块教训），
   校验不过就**不烧字幕**，也不会把字体目录/字体名写死；

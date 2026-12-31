@@ -896,15 +896,32 @@ FFmpeg 退出码为 0 不代表字幕真烧上了，所以不看退出码看像�
 | `CJK_FONT_PATH` | 空 | 没有系统字体时指向一个中文 TTF |
 | `TALKING_HEAD_ASR_CMD` | 空 | 外部 ASR 命令钩子，见下 |
 
-### 4. 字幕从哪来（两种，都不需要改代码）
+### 4. 字幕从哪来（三选一，都不需要改我们的代码）
 
-1. **TinyASR**（本项目已接入，`backend/native` + 模型文件就绪即可自动启用）；
-2. **外部命令**：`TALKING_HEAD_ASR_CMD='python /app/scripts/asr_words.py'`，
-   脚本收到一个 16k 单声道 wav 路径，向 stdout 打印 JSON 词表
-   （`[{"text":"你好","start":0.0,"end":0.4}, ...]`，秒或毫秒都认）。
+1. **外部命令 + 官方样例脚本（推荐先试这个）**：
 
-两者都没有时**不会假装有字幕**：成片只做剪辑，`qc.talking_head.subtitle.reason` 里写明原因，
-`subtitles.srt` 也不会生成。
+   ```bash
+   # 装 ASR（CPU 上 small 模型对口播字幕够用，int8 量化内存约 500MB）
+   docker compose exec backend pip install faster-whisper
+   docker compose exec backend python scripts/asr_words.py --check   # 自检：可用后端与模型配置
+
+   # backend/.env 加一行，重启后端
+   TALKING_HEAD_ASR_CMD='python /app/scripts/asr_words.py'
+   docker compose up -d backend
+   ```
+
+   样例脚本 `backend/scripts/asr_words.py`：收到 16k 单声道 wav 路径，向 stdout 打印词级时间戳
+   （`[{"text":"你好","start":0.32,"end":0.58}, ...]`，单位秒；用 `start_ms` 写毫秒也认）。
+   换 FunASR：`--backend funasr --model paraformer-zh`。模型下载走 HuggingFace / ModelScope，
+   **服务器要能访问对应域名**；纯内网部署请用 TinyASR 或自己写脚本（契约见脚本头部注释）。
+
+2. **TinyASR**（本项目已接入，`backend/native` + 模型文件就绪即自动启用，完全离线）；
+
+3. **自己写脚本**：任何程序都行，只要「argv[1] = wav 路径，stdout 打 JSON，出错用非零退出码」。
+
+三者都没有时**不会假装有字幕**：成片只做剪辑，`qc.talking_head.subtitle.reason` 里写明原因，
+`subtitles.srt` 也不会生成。**ASR 跑起来之后失败也不影响出片**：降级为无字幕成片并在 qc 里写明原因，
+不会让整条任务失败退款（用户要的首要是剪好的视频）。
 
 ### 5. 排障
 

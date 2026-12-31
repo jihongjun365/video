@@ -332,7 +332,9 @@ def _external_asr_words(wav_path: str) -> list[dict]:
         raise CapabilityError("未配置外部 ASR 命令")
     result = _run(shlex.split(cmd) + [wav_path], timeout=COMMAND_TIMEOUT_S)
     if result.returncode != 0:
-        raise CapabilityError("外部 ASR 命令失败：" + result.stderr.decode("utf-8", "ignore")[-300:])
+        # 命令没输出 stderr 时只报"失败："会让人无从下手，补上退出码
+        detail = result.stderr.decode("utf-8", "ignore").strip()[-300:] or "（命令没有输出 stderr）"
+        raise CapabilityError(f"外部 ASR 命令退出码 {result.returncode}：{detail}")
     return json.loads(result.stdout.decode("utf-8", "ignore") or "[]")
 
 

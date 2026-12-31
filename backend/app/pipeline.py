@@ -128,9 +128,15 @@ async def run_talking_head(
                 )
             else:
                 db.update_task_state(task_id, stage="语音识别（生成字幕）")
-                words, provider = await asyncio.to_thread(
-                    talking_head_service.transcribe_words, source_file, task_dir
-                )
+                try:
+                    words, provider = await asyncio.to_thread(
+                        talking_head_service.transcribe_words, source_file, task_dir
+                    )
+                except Exception as e:  # noqa: BLE001 —— ASR 挂了不能拖垮剪辑本身
+                    # 用户要的首要是"剪好的视频"：识别失败就降级成无字幕成片 + 写清原因，
+                    # 而不是让整条任务失败退款（那样用户连气口都白剪了）
+                    words, provider = [], None
+                    subtitle["reason"] = f"语音识别失败，本次只出剪辑成片：{e}"
                 # 字幕必须跟着剪切重排时间轴，否则剪完整体错位
                 remapped = talking_head.remap_words_after_cut(words, keeps)
                 srt_text = talking_head.build_srt(remapped)
@@ -142,7 +148,7 @@ async def run_talking_head(
                     "srt_path": srt_path, "word_count": len(remapped),
                     "font": caps["subtitle_font"],
                 })
-                if not srt_path:
+                if not srt_path and not subtitle.get("reason"):
                     subtitle["reason"] = "语音识别没有返回可用文本，本次没有字幕"
 
         plan = {
