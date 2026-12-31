@@ -138,6 +138,8 @@
 | 国内商业 TTS | ⚠️ 网关协议已实现并测试 | `TTS_PROVIDER=auto` 优先 HTTP 商业网关 → edge-tts → 静音，返回 `is_real_tts`/`provider`；**真实供应商接口未联调** |
 | 行业模板 + 批量生成（P1） | ✅ 逻辑与 API 测试通过 | `templates.py` 8 个模板；`/api/generate/batch` 原子批量扣额度、逐条审核；真实渲染端到端仍受沙盒无 FFmpeg 限制 |
 | 任务状态持久化（P0） | ✅ 已实现并测试 | `db.task_states` 取代 `pipeline.TASKS` 内存字典，重启不丢状态、多 worker 可读同一状态 |
+| 多行文案渲染 | ✅ 三层防御 + 探针回归 | Pillow 的 `textlength()` 遇 `\n` 必抛 ValueError。现三层拦：① 入口（`/api/generate`、批量、`batch_factory`、`pipeline.run_task`）走 `text_layout.sanitize_text()`，C0/C1/DEL/U+2028-9/零宽字符全压平；② `measure_width()` 按最长行取宽且 catch-all 兜底，绝不抛；③ 所有 `draw.text` 走 `safe_text()`。`tests/test_multiline_regression.py` 给 Pillow 打探针，漏一个元素就变红 |
+| 中文字体解析 | ✅ 系统字体优先 + 仓库兜底 | `FONT_CANDIDATES` 末位指向自带 `backend/assets/fonts/NotoSansCJK-Bold.ttc`（OFL 1.1，~730KB）：精简容器/CI 没有 CJK 字体时也能出片，缺失时报错明确指出是字体文件被裁剪；`tests/test_font_resolution.py` 验证测量与绘制 |
 | 抖音文案结构拆解（P1） | ⚠️ 本地启发式已测试 | `analyze_caption_structure` 返回 `is_heuristic=true` 与原创提醒；真实抖音请求未验证 |
 | 日产100条批量工厂 | ✅ 逻辑与 API 测试通过 | `batch_factory.py` 100 篇确定性模板组合（明确非AI）+ TXT/CSV 导入清洗 + 前端自动分批排产/队列满等待/CSV导出；真实 100 条视频渲染端到端仍受沙盒无 FFmpeg 限制 |
 

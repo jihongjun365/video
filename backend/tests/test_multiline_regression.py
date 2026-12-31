@@ -21,7 +21,11 @@ if BACKEND_DIR not in sys.path:
 
 from app import hyperframes_renderer, renderer, script_builder, styles, text_layout  # noqa: E402
 
-TEST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+# 优先用仓库自带的中文字体：测试环境往往没有系统级 CJK 字体，
+# 而排版探针要跑的是真实中文字形路径，不能随便换西文字体糊弄过去。
+TEST_FONT = renderer.BUNDLED_FONT
+if not os.path.exists(TEST_FONT):  # 极端情况：字体文件被裁剪，退回 DejaVu 也要把探针跑起来
+    TEST_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 HAS_TEST_FONT = os.path.exists(TEST_FONT)
 
 # 各种可能混进用户文案的换行/控制字符
@@ -84,13 +88,13 @@ class TextLayoutUnitTests(unittest.TestCase):
         self.assertEqual(text_layout.measure_width(draw, "", None), 0)
 
 
-@unittest.skipUnless(HAS_TEST_FONT, "需要 DejaVuSans 字体做排版探针测试")
+@unittest.skipUnless(HAS_TEST_FONT, "需要可用的 TrueType 字体做排版探针测试")
 class RendererProbeTests(ProbeMixin, unittest.TestCase):
     """真正的"多行文本永不进入 Pillow"验证：跑遍所有风格 + 所有图解元素"""
 
     def setUp(self):
         self._orig_font_path = renderer._FONT_PATH
-        renderer._FONT_PATH = TEST_FONT        # 沙盒没有中文字体，用 DejaVu 跑通排版路径
+        renderer._FONT_PATH = TEST_FONT        # 固定字体，避免依赖宿主环境
         self.hits, self.orig_textlength, self.orig_text = self.install_probes()
 
     def tearDown(self):

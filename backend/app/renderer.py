@@ -18,14 +18,21 @@ from PIL import Image, ImageDraw, ImageFont
 from .text_layout import measure_width, safe_text, single_line
 from .styles import StylePack
 
-# 字体路径：Linux 服务器上常见的开源中文字体位置，部署时请确认字体文件实际存在，
-# 或者替换为项目自带字体文件路径（更稳妥的做法，见 README 的部署说明）。
+# 仓库自带的兜底中文字体（SIL OFL 1.1，见 backend/assets/fonts/README.md）。
+# 系统字体优先，只有都找不到时才用它，因此不会改变已部署环境的观感。
+BUNDLED_FONT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "assets", "fonts", "NotoSansCJK-Bold.ttc",
+)
+
+# 字体路径：Linux 服务器上常见的开源中文字体位置，部署时请确认字体文件实际存在。
 FONT_CANDIDATES = [
     "/usr/share/fonts/cjkuni-uming/uming.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",  # Debian fonts-noto-cjk（Dockerfile 默认安装）
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/System/Library/Fonts/PingFang.ttc",
+    BUNDLED_FONT,
 ]
 
 
@@ -34,8 +41,9 @@ def _resolve_font_path() -> str:
         if os.path.exists(p):
             return p
     raise RuntimeError(
-        "未找到可用的中文字体，请在 FONT_CANDIDATES 中加入服务器上实际存在的中文字体路径，"
-        "或将字体文件放入 backend/assets/fonts/ 并在此处指向它。"
+        "未找到可用的中文字体：系统字体都没命中，仓库自带的 "
+        "backend/assets/fonts/NotoSansCJK-Bold.ttc 也缺失（可能被部署脚本裁剪）。"
+        "请在 FONT_CANDIDATES 里加入服务器上实际存在的中文字体路径。"
     )
 
 

@@ -219,8 +219,15 @@ npm run dev
 
 ### 多行文案渲染修复
 
-Pillow 的 `textlength()` 遇到含 `
-` 的文本会抛 `can't measure length of multiline text`，导致多行文案整条任务失败。现在换行在 `split_into_scenes()` 就被当作句子边界（`text_layout.single_line` 兜底压平），渲染器所有文本测量统一改走 `text_layout.measure_width()`；同时修掉知识图解风英文字体写死路径导致的 `OSError`。回归测试见 `backend/tests/test_text_layout.py`。
+Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` 的文本直接抛 `ValueError: can't measure length of multiline text`，一条带换行的文案就能让整条渲染任务失败。现在改成**三层防御**，任何一层单独都能挡住：
+
+1. **入口清洗**：`POST /api/generate`、批量接口、`batch_factory` 提示词字段、`pipeline.run_task` 都先过 `text_layout.sanitize_text()` —— `\r \n \t \v \f`、C0/C1 控制字符、DEL、U+2028/U+2029、零宽字符（U+200B–U+200D、U+FEFF）统一压成空格并合并连续空白，脏字符不入库；
+2. **测量兜底**：所有文本宽度走 `text_layout.measure_width()`，多行按最长行取宽，并且用 `except Exception` 兜底（按字符数估宽），永不把 Pillow 的异常抛给上层；
+3. **绘制前压平**：`renderer.py` / `hyperframes_renderer.py` 里**每一个** `draw.text` 都经 `safe_text()`（单行排版元素强制 `single_line`），新增元素忘包就会被测试抓到。
+
+回归测试 `backend/tests/test_multiline_regression.py` 不靠人工核对：它把 `ImageDraw.textlength` / `ImageDraw.text` 换成探针（收到含换行/控制字符的文本立刻失败），再把所有风格 + 图解风的每类元素用一份“脏文案”全量渲染一遍。
+
+顺带修掉两个相关坑：知识图解风英文字体写死 `/usr/share/fonts/liberation-sans/...`（Debian 实际路径是 `truetype/liberation/`，带英文副字幕会 `OSError`）；以及精简容器/CI 没有中文字体导致的「未找到可用的中文字体」—— `FONT_CANDIDATES` 末位现在指向仓库自带的 `backend/assets/fonts/NotoSansCJK-Bold.ttc`（SIL OFL 1.1，约 730 KB，系统字体仍优先），见 `backend/assets/fonts/README.md`、测试 `backend/tests/test_font_resolution.py`。
 
 ### 配音（TTS）：升级 edge-tts + 离线 Piper 兜底 + 失败原因可见
 

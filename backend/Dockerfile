@@ -43,10 +43,12 @@ RUN if [ "$INSTALL_PIPER" = "1" ]; then \
 
 COPY . .
 
-# renderer.py / hyperframes_renderer.py 里的字体候选路径没有包含Debian的
-# Noto CJK字体路径，部署用这个Dockerfile的话，需要把以下路径加入FONT_CANDIDATES：
-#   /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc
-# 这里直接写在注释里提醒，而不是默默指望它能自动匹配上。
+# 字体：上面装的 fonts-noto-cjk 提供 /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc，
+# 已在 renderer.FONT_CANDIDATES 中列出，所以镜像里优先用系统字体。
+# 若裁剪镜像导致系统字体缺失，renderer 会自动回退到 COPY 进来的
+# backend/assets/fonts/NotoSansCJK-Bold.ttc（SIL OFL 1.1）。
+# 自测：docker compose exec backend python -c "from app import renderer; print(renderer._resolve_font_path())"
+
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

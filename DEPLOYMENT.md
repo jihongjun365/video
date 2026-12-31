@@ -233,16 +233,28 @@ docker compose up -d --force-recreate backend
 用户文案如果是多行的（一行一句、句末不带标点，或从别处粘贴带换行），换行符会一路带进渲染环节，
 整条任务失败。
 
-**已在代码里修掉（两道防线）**：
+**已在代码里修掉（三层防线，任意一层单独都能挡住）**：
 
-1. `script_builder.split_into_scenes()` 现在把换行也当作句子边界，场景文本/卡片标题在入口就被压成单行
-   （`text_layout.single_line`），LLM 抽取结果同样会被压平；
-2. `renderer.py` / `hyperframes_renderer.py` 的所有文本测量改走 `text_layout.measure_width()`，
-   多行文本按最长行取宽、绝不抛异常；顺带修掉了图解风英文字体写死
-   `/usr/share/fonts/liberation-sans/...`（Debian 实际路径是 `truetype/liberation/`，带英文副字幕会 OSError）的问题。
+1. **入口清洗**：`POST /api/generate`、`/api/generate/batch`、`batch_factory` 的提示词字段、`pipeline.run_task`
+   拿到文案即调 `text_layout.sanitize_text()`：`\r \n \t \v \f`、C0（`\x00-\x1f`）、DEL、C1（`\x80-\x9f`，含 NEL `\x85`）、
+   U+2028/U+2029、零宽字符（U+200B–U+200D、U+FEFF）全部压成空格并合并连续空白 —— 脏字符不入库；
+   `script_builder.split_into_scenes()` 仍把句号/问号/换行当句子边界做分镜；
+2. **测量兜底**：`renderer.py` / `hyperframes_renderer.py` 的所有文本测量走 `text_layout.measure_width()`，
+   多行按最长行取宽，并且 `except Exception` 按字符数估宽兜底，绝不把 Pillow 的 `ValueError` 抛给上层；
+3. **绘制前压平**：所有 `draw.text` 的文本参数都过 `text_layout.safe_text()`（单行排版元素强制 `single_line`）。
+
+顺带修掉：图解风英文字体写死 `/usr/share/fonts/liberation-sans/...`（Debian 实际路径是 `truetype/liberation/`，
+带英文副字幕会 `OSError`）；以及没有系统 CJK 字体时直接失败的问题 —— `FONT_CANDIDATES` 末位指向仓库自带的
+`backend/assets/fonts/NotoSansCJK-Bold.ttc`（SIL OFL 1.1，约 730 KB），系统字体命中时仍然优先。
 
 **部署更新**：`git pull` 后 `docker compose up -d --build --force-recreate backend`。
-回归测试见 `backend/tests/test_text_layout.py`（含原始故障复现：多行文案走完整分镜 + 逐帧渲染）。
+
+**回归测试**（防止新元素再踩）：
+
+- `backend/tests/test_multiline_regression.py`：把 `ImageDraw.textlength` / `ImageDraw.text` 换成探针（收到含换行/控制字符
+  的文本立即失败），再把全部风格 + 图解风每类元素用一份脏文案全量渲染；另有 API 入口测试断言库里存的文案不含 `\n`。
+- `backend/tests/test_font_resolution.py`：自带字体存在、可测量可绘制、解析优先级与缺失时的报错文案。
+- `backend/tests/test_text_layout.py`：早期单元用例（保留，覆盖 `single_line` / `split_lines` 语义）。
 
 ---
 
@@ -493,7 +505,7 @@ ban_user / unban_user / refund_order / mark_order_paid / rerun_task / delete_tas
 | 任务渲染失败 | 按 5 分退还（余额回到 12）✓ |
 | 管理端「设为」余额 | 12 → 42 精确生效 + 审计留痕 ✓ |
 
-> 沙盒里渲染任务会因为缺中文字体失败（生产镜像装了 `fonts-noto-cjk`），正好验证了"失败按实际单价退款"这条链路。
+> 沙盒没有 FFmpeg（系统 CJK 字体问题已由仓库自带字体兜底解决），正好验证了"失败按实际单价退款"这条链路。
 
 **边界**：积分规则只决定扣多少，不反映真实成本；重跑任务（管理端）不扣积分；退款/补单是订单维度，与积分规则相互独立。
 
