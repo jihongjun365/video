@@ -45,10 +45,22 @@ def validate_production_config() -> None:
 
     # 《人工智能生成合成内容标识办法》+ UGC 内容安全是上线红线：
     # 生产环境必须接入专业内容安全审核网关，不允许靠"基础格式检查"裸奔上线。
-    if not (os.environ.get("CONTENT_MODERATION_API_URL") and os.environ.get("CONTENT_MODERATION_API_KEY")):
+    provider = os.environ.get("MODERATION_PROVIDER", "gateway").strip().lower()
+    if provider == "tencent_tms":
+        moderation_ready = bool(os.environ.get("TENCENT_SECRET_ID") and os.environ.get("TENCENT_SECRET_KEY"))
+    elif provider == "aliyun_green":
+        moderation_ready = bool(
+            os.environ.get("ALIBABA_CLOUD_ACCESS_KEY_ID") and os.environ.get("ALIBABA_CLOUD_ACCESS_KEY_SECRET")
+        )
+    else:
+        moderation_ready = bool(
+            os.environ.get("CONTENT_MODERATION_API_URL") and os.environ.get("CONTENT_MODERATION_API_KEY")
+        )
+    if not moderation_ready:
         errors.append(
-            "生产环境必须配置 CONTENT_MODERATION_API_URL 与 CONTENT_MODERATION_API_KEY "
-            "（接入阿里云内容安全/腾讯云天御等专业审核服务，不得只靠基础格式检查）"
+            "生产环境必须配置专业内容安全审核：设置 MODERATION_PROVIDER=tencent_tms 或 aliyun_green 并填对应官方密钥"
+            "（有免费额度），或配置 CONTENT_MODERATION_API_URL 与 CONTENT_MODERATION_API_KEY 网关；"
+            "不得只靠基础格式检查"
         )
 
     if errors:

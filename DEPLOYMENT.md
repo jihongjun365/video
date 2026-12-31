@@ -121,3 +121,40 @@ docker compose up -d --build
 ```
 
 `PIP_INDEX_URL` 只作用于 pip 安装步骤，不会残留到运行中的容器环境里。注意 apt 镜像地址是写在 Dockerfile 里的，换 Debian 源需要改 `backend/Dockerfile` 顶部的 `sed` 规则。
+
+---
+
+## 内容安全审核：收费还是免费？日产 100 条的最低成本方案
+
+**结论：官方 SDK 本身免费开源，云端审核 API 按调用量收费；没有永久免费的商业语义审核，但新用户免费额度足以覆盖日产 100 条的试用，长期成本也只有几元/月。** 不要自建敏感词库冒充专业审核（见 `AGENT_RULES.md` 规则三）。
+
+| 服务商 / 服务 | 免费额度 | 免费期后单价 | 日产 100 条成本估算 |
+|---|---|---|---|
+| 腾讯云天御「文本内容安全 TMS」（本项目 `MODERATION_PROVIDER=tencent_tms` 直接对接） | 新用户首次开通送 **3000 条**免费试用包，有效期 **15 天** [[2]](https://main.qcloudimg.com/raw/document/product/pdf/1124_122186_cn.pdf) | 按量后付费日结 **25 元/万条** [[2]](https://main.qcloudimg.com/raw/document/product/pdf/1124_122186_cn.pdf) | 15 天 × 100 条 = 1500 条，**全在免费额度内**；之后 3000 条/月 ≈ **7.5 元/月** |
+| 阿里云内容安全增强版 `TextModerationPlus`（`MODERATION_PROVIDER=aliyun_green`） | 不调用不收费，无长期免费额度；旧版 1.0 新用户有 31 天内每日 3000 条免费扫描，但**与增强版资源包不共享**且 1.0 需企业认证 [[4]](https://help.aliyun.com/zh/document_detail/477720.html) [[5]](https://help.aliyun.com/zh/document_detail/69806.html) | 基础文本审核 `text_standard` **7.5 元/万次**，大模型版 **20 元/万次** [[1]](https://help.aliyun.com/zh/document_detail/464388.html) [[4]](https://help.aliyun.com/zh/document_detail/477720.html) | 3000 次/月 ≈ **2.25 元/月**（基础版） |
+| 腾讯云数据万象 CI 文本审核（需 COS 存储桶绑定，本项目未内置该适配器） | 首次产生用量后送 **10 万次 / 2 个月**免费额度资源包 [[3]](https://cloud.tencent.com/document/product/460/53149) | 0.45 元/千次（月审 ≤300 万次）[[4]](https://cloud.tencent.com/document/product/460/58119) | 2 个月 6000 次全免费；之后 ≈ **13.5 元/月** |
+
+### 推荐接入（免自建网关，腾讯云免费试用）
+
+新版已内置两家官方 SDK 适配器（`backend/app/moderation_adapters.py`），**不需要再自己部署 `CONTENT_MODERATION_API_URL` 网关**，也就不会再出现「网关返回 HTML 导致 JSON 解析失败」的问题：
+
+1. 在 [腾讯云内容安全控制台](https://console.cloud.tencent.com/cms/text/package) 开通「文本内容安全 TMS」，领取新用户 3000 条免费试用包，获取 `SecretId` / `SecretKey`（建议用子账号并只授予 TMS 权限）。
+2. 修改 `backend/.env`：
+
+```bash
+APP_ENV=production
+MODERATION_PROVIDER=tencent_tms
+TENCENT_SECRET_ID=你的SecretId
+TENCENT_SECRET_KEY=你的SecretKey
+TENCENT_TMS_REGION=ap-guangzhou
+# TENCENT_TMS_BIZ_TYPE=   # 留空使用默认策略；控制台配置了自定义策略再填
+# 清空旧的自建网关变量，避免混淆
+CONTENT_MODERATION_API_URL=
+CONTENT_MODERATION_API_KEY=
+```
+
+3. 重建后端：`docker compose up -d --build --force-recreate backend`，日志应显示 `moderation_professional=True`。
+
+改用阿里云时设 `MODERATION_PROVIDER=aliyun_green` 并填 `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（RAM 子账号授权 `AliyunYundunGreenWebFullAccess`），默认服务为 `query_security_check`，按所选 Service 核对返回字段。
+
+**诚实说明**：适配器字段依据官方文档实现并用单元测试覆盖了 Pass / Block / Review / 未识别结构的判定逻辑，但当前环境没有真实云账号密钥，**未做真实 API 联调**；首次上线请先用控制台免费额度跑一条测试文案确认返回值。腾讯云 `Review`（需人工复核）与阿里云 `high`/`medium` 均按不通过处理，不会静默放行。

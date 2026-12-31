@@ -117,7 +117,7 @@
 | 内容安全审核(专业API) | ❌ 未接入 | 只有调用结构占位，无真实SDK调用代码 |
 | AI生成显式标识(全风格) | ✅ 代码与单元验证过 | `renderer.py` 与 `hyperframes_renderer.py` 各自独立绘制「AI生成」并带深色底；像素级测试通过。标识样式/显著度仍需法务按《标识办法》核对 |
 | AI生成元数据隐式标识 | ⚠️ 参数已验证，真实写入待联调 | `ai_disclosure.build_video_metadata` + `ffmpeg_export` 写入 `-metadata`（ai_generated/提供者编码/内容编号/comment JSON）；参数测试通过，真实 MP4 写入需完整 FFmpeg 环境确认，国标附录 E 字段名待法务核对 |
-| 内容安全审核(专业API) | ⚠️ 网关协议已实现并测试 | 定义了可对接阿里云/腾讯云官方 SDK 的最小 HTTP 网关协议；开发环境降级并明确 warning，生产环境未配置/失败直接 503 fail-closed；**真实服务商网关需部署方实现** |
+| 内容安全审核(专业API) | ⚠️ 双路径已实现并测试 | ① 内置官方 SDK 适配器直连腾讯云 TMS / 阿里云内容安全（SDK 免费，腾讯云新用户 3000 条/15 天免费额度可覆盖日产100条试用）；② 兼容自建 HTTP 网关协议；生产环境未配置/失败直接 503 fail-closed；**真实云账号未联调，需部署方自测** |
 | 国内商业 TTS | ⚠️ 网关协议已实现并测试 | `TTS_PROVIDER=auto` 优先 HTTP 商业网关 → edge-tts → 静音，返回 `is_real_tts`/`provider`；**真实供应商接口未联调** |
 | 行业模板 + 批量生成（P1） | ✅ 逻辑与 API 测试通过 | `templates.py` 8 个模板；`/api/generate/batch` 原子批量扣额度、逐条审核；真实渲染端到端仍受沙盒无 FFmpeg 限制 |
 | 任务状态持久化（P0） | ✅ 已实现并测试 | `db.task_states` 取代 `pipeline.TASKS` 内存字典，重启不丢状态、多 worker 可读同一状态 |

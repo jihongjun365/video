@@ -23,11 +23,14 @@ import os
 
 import requests
 
+from . import moderation_adapters
+
 ALIYUN_ENDPOINT = os.environ.get("ALIYUN_CONTENT_SECURITY_ENDPOINT")
 ALIYUN_ACCESS_KEY = os.environ.get("ALIYUN_CONTENT_SECURITY_AK")
 GATEWAY_URL = os.environ.get("CONTENT_MODERATION_API_URL", "").strip()
 GATEWAY_KEY = os.environ.get("CONTENT_MODERATION_API_KEY", "").strip()
 GATEWAY_TIMEOUT = float(os.environ.get("CONTENT_MODERATION_TIMEOUT", "5"))
+PROVIDER = os.environ.get("MODERATION_PROVIDER", "gateway").strip().lower()  # gateway | tencent_tms | aliyun_green
 
 FALLBACK_WARNING = "未启用专业内容审核（仅做了基础格式检查），不可作为正式上线的内容安全保障"
 
@@ -36,7 +39,21 @@ class ModerationUnavailable(RuntimeError):
     """专业审核服务不可用或生产环境未配置：调用方必须明确拒绝/告知，不能静默放行"""
 
 
+def get_provider_name() -> str:
+    if PROVIDER == "tencent_tms" and moderation_adapters.tencent_configured():
+        return "tencent_tms"
+    if PROVIDER == "aliyun_green" and moderation_adapters.aliyun_configured():
+        return "aliyun_green"
+    if GATEWAY_URL and GATEWAY_KEY:
+        return "professional_gateway"
+    return "fallback_basic_check"
+
+
 def is_professional_moderation_configured() -> bool:
+    if PROVIDER == "tencent_tms":
+        return moderation_adapters.tencent_configured()
+    if PROVIDER == "aliyun_green":
+        return moderation_adapters.aliyun_configured()
     return bool(GATEWAY_URL and GATEWAY_KEY)
 
 
@@ -86,11 +103,22 @@ async def moderate_text(text: str) -> dict:
     """
     from . import config
 
+    if PROVIDER == "tencent_tms" or PROVIDER == "aliyun_green":
+        try:
+            if PROVIDER == "tencent_tms":
+                return moderation_adapters.moderate_tencent(text)
+            return moderation_adapters.moderate_aliyun(text)
+        except moderation_adapters.ModerationAdapterUnavailable as e:
+            raise ModerationUnavailable(str(e)) from e
+
     if is_professional_moderation_configured():
         return _call_gateway(text)
 
     if config.IS_PRODUCTION:
-        raise ModerationUnavailable("生产环境未配置专业内容安全审核网关，拒绝放行 UGC 文案")
+        raise ModerationUnavailable(
+            "生产环境未配置专业内容安全审核（需设置 MODERATION_PROVIDER=tencent_tms/aliyun_green + 官方密钥，"
+            "或配置 CONTENT_MODERATION_API_URL/KEY 网关），拒绝放行 UGC 文案"
+        )
 
     # 开发环境兜底：只做最基础的格式检查，不做语义违规判断
     if not text or not text.strip():

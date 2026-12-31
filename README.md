@@ -206,3 +206,9 @@ npm run dev
 **诚实说明**：单机渲染并发默认为 2，100 条按队列顺序生成，不会瞬间全部完成；模板组合文案需用户核对真实业务信息，不含绝对化/功效承诺用语。所有成片仍带「AI生成」显式标识与 MP4 元数据隐式标识，且逐条经过内容审核与 1 条 = 1 次额度计费。
 
 验证：`backend` 22 项 unittest 全部通过（含 100 篇去重/长度/合规、导入清洗、LLM 缺失 503、10 批×10 条排产与 100 条历史可见性），`frontend` `tsc --noEmit` 与 `npm run build` 通过。
+
+### 内置官方审核 SDK 适配器（免自建网关 + 免费额度方案）
+
+`backend/app/moderation_adapters.py` 直接对接腾讯云天御 TMS（`MODERATION_PROVIDER=tencent_tms`）与阿里云内容安全增强版（`aliyun_green`），不需要再自己部署 HTTP 网关；官方 SDK 免费，云端 API 有新用户免费额度（腾讯云 TMS 3000 条 / 15 天，足够日产 100 条试用；之后约 7.5 元/月；阿里云增强版 7.5 元/万次约 2.25 元/月）。`Review` 与未识别返回结构一律 fail-closed。完整价格对比、来源与配置步骤见 `DEPLOYMENT.md` 末节；适配器已用 SDK 桩测试覆盖，真实云账号联调需部署方自测。
+
+验证：`backend` 26 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过。

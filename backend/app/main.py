@@ -393,7 +393,7 @@ def get_voices():
 def get_system_status():
     """如实暴露当前内容审核/TTS/AI标识的真实状态，前端据此提示用户，不静默降级"""
     return {
-        "moderation_provider": "professional_gateway" if content_moderation.is_professional_moderation_configured() else "fallback_basic_check",
+        "moderation_provider": content_moderation.get_provider_name(),
         "moderation_professional": content_moderation.is_professional_moderation_configured(),
         "moderation_warning": None if content_moderation.is_professional_moderation_configured() else content_moderation.FALLBACK_WARNING,
         "tts_provider": "http_tts" if tts.is_http_tts_configured() and tts.TTS_PROVIDER in ("auto", "http") else "edge_tts",
