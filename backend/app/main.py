@@ -31,7 +31,7 @@ from . import (
     pipeline, video_extract, db, auth, portrait_matting, payment, content_moderation,
     config, alipay_service, creation_modes, video_skills, templates, voice_catalog, tts, ai_disclosure,
 )
-from .styles import list_styles
+from .styles import list_styles, get_style
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -292,7 +292,6 @@ def get_styles():
 def _validate_style_mode_template(style_id: str, mode_id: str | None, template_id: str | None) -> None:
     """风格/模式/模板都从注册表校验；无效值直接400，不让任务跑一半才失败退额度"""
     try:
-        from .styles import get_style
         get_style(style_id)
         if mode_id:
             mode = creation_modes.get_mode(mode_id)
@@ -304,6 +303,19 @@ def _validate_style_mode_template(style_id: str, mode_id: str | None, template_i
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _resolve_generation_options(
+    style_id: str, mode_id: str | None, template_id: str | None, explicit_fields: set[str],
+) -> tuple[str, str | None]:
+    """业务重构：选了行业模板且未手动指定风格/模式时，自动采用模板推荐默认值（规则五：少操作）"""
+    if template_id:
+        tpl = templates.get_template(template_id)
+        if "style_id" not in explicit_fields:
+            style_id = tpl.style_id
+        if "mode_id" not in explicit_fields and mode_id is None:
+            mode_id = tpl.mode_id
+    return style_id, mode_id
+
+
 async def _moderate_or_raise(text: str) -> None:
     try:
         moderation = await content_moderation.moderate_text(text)
@@ -311,6 +323,28 @@ async def _moderate_or_raise(text: str) -> None:
         raise HTTPException(status_code=503, detail=f"内容安全审核服务不可用，暂时无法生成: {e}")
     if not moderation["pass"]:
         raise HTTPException(status_code=400, detail=f"文案未通过内容检查: {moderation['reason']}")
+
+
+@app.get("/api/bootstrap")
+def bootstrap(authorization: str = Header(None)):
+    """前端首屏一次拉取全部目录与状态，减少请求数，避免多点失败。
+    带有效 token 时顺便返回用户信息、额度与用量；无 token/失效时只返回公共目录。"""
+    data = {
+        "styles": list_styles(),
+        "templates": templates.list_templates(),
+        "skills": video_skills.list_skills(),
+        "modes": [m for m in creation_modes.list_modes() if creation_modes.is_available(creation_modes.get_mode(m["mode_id"]))],
+        "voices": voice_catalog.list_voices(),
+        "system": get_system_status(),
+    }
+    if authorization and authorization.startswith("Bearer "):
+        payload = auth.decode_token(authorization[len("Bearer "):])
+        user = db.get_user_by_id(payload["user_id"]) if payload else None
+        if user:
+            data["user"] = {"email": user["email"], "credits": user["credits"]}
+            data["usage"] = db.get_user_usage_stats(user["id"])
+            data["packages"] = payment.list_packages()
+    return data
 
 
 @app.get("/api/templates")
@@ -357,7 +391,10 @@ async def generate(
     if len(req.text) > 600:
         raise HTTPException(status_code=400, detail="MVP版本暂限制文案长度<=600字，避免单条视频过长")
 
-    _validate_style_mode_template(req.style_id, req.mode_id, req.template_id)
+    style_id, mode_id = _resolve_generation_options(
+        req.style_id, req.mode_id, req.template_id, req.model_fields_set
+    )
+    _validate_style_mode_template(style_id, mode_id, req.template_id)
     if db.active_task_count() >= config.get_max_queued_tasks():
         raise HTTPException(status_code=429, detail="当前生成队列已满，请稍后再试（避免单机渲染过载）")
 
@@ -367,12 +404,12 @@ async def generate(
         raise HTTPException(status_code=402, detail="生成额度已用完，请充值后再试")
 
     task_id = pipeline.create_task()
-    db.record_generation_task(task_id, current_user["id"], req.text, req.style_id, req.mode_id, req.template_id)
+    db.record_generation_task(task_id, current_user["id"], req.text, style_id, mode_id, req.template_id)
     background_tasks.add_task(
-        pipeline.run_pipeline, task_id, req.text, req.style_id, req.voice, current_user["id"],
-        req.portrait_id, req.speech_rate, req.scene_media_ids, req.mode_id, req.template_id,
+        pipeline.run_pipeline, task_id, req.text, style_id, req.voice, current_user["id"],
+        req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id,
     )
-    return GenerateResponse(task_id=task_id)
+    return GenerateResponse(task_id=task_id, credits_used=1)
 
 
 @app.post("/api/generate/batch", response_model=BatchGenerateResponse)
@@ -383,7 +420,10 @@ async def generate_batch(
 ):
     """P1 批量生成：一次提交多条文案（最多10条），适合矩阵号/日更商家。
     逐条做审核与长度校验，通过的条目一次性原子扣额度；全部失败则不扣额度。"""
-    _validate_style_mode_template(req.style_id, req.mode_id, req.template_id)
+    style_id, mode_id = _resolve_generation_options(
+        req.style_id, req.mode_id, req.template_id, req.model_fields_set
+    )
+    _validate_style_mode_template(style_id, mode_id, req.template_id)
     max_queued = config.get_max_queued_tasks()
     if db.active_task_count() + len(req.texts) > max_queued:
         raise HTTPException(status_code=429, detail=f"当前排队任务过多（上限 {max_queued}），请分批提交")
@@ -413,11 +453,11 @@ async def generate_batch(
     try:
         for idx, value in accepted:
             task_id = pipeline.create_task()
-            db.record_generation_task(task_id, current_user["id"], value, req.style_id, req.mode_id, req.template_id, credits_used=1)
+            db.record_generation_task(task_id, current_user["id"], value, style_id, mode_id, req.template_id, credits_used=1)
             task_ids.append(task_id)
             background_tasks.add_task(
-                pipeline.run_pipeline, task_id, value, req.style_id, req.voice, current_user["id"],
-                req.portrait_id, req.speech_rate, req.scene_media_ids, req.mode_id, req.template_id,
+                pipeline.run_pipeline, task_id, value, style_id, req.voice, current_user["id"],
+                req.portrait_id, req.speech_rate, req.scene_media_ids, mode_id, req.template_id,
             )
     except Exception:
         db.refund_credit(current_user["id"], count)

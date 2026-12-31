@@ -171,3 +171,20 @@ npm run dev
 这是故意不把"数字人口播"标成`live`的——如果直接对外卖"数字人口播"却只给静态贴图效果，这是会伤产品信誉的事，标清楚比好看更重要。
 
 **尚未完成，如实列出**：场景素材上传后真正接入渲染流程（Ken Burns背景替换）、PPT/PDF课件解析、语速调节、用途导向的模式推荐向导、按分钟/按张的差异化计费（目前仍是扁平"1次=1额度"）。这些是下一步要做的，这次优先把兑换码和模式框架先落地。
+
+---
+
+## UI / 流程 / 业务重构（本轮：三步极简工作台）
+
+围绕「用户端尽可能简洁简单，所有复杂任务都放在后端，用户少操作」，把原来同屏堆叠多个「第一步」的表单收敛成**三步线性流程**：
+
+| 步骤 | 组件 | 用户操作 | 后端承担 |
+|---|---|---|---|
+| 01 选内容来源 | `frontend/components/SourcePicker.tsx` | 四选一：行业模板 / AI 扩写 / 爆款拆解 / 自己写（互斥 Tab） | `/api/bootstrap` 一次下发模板、技能、风格、模式、音色、系统状态与用户额度；`/api/expand_skill`、`/api/extract` 负责扩写与结构拆解 |
+| 02 编辑文案与成片设置 | `frontend/components/Workspace.tsx` | 改【】里的真实信息、选画面风格；模式/音色/语速/场景素材/静态人像收进「高级设置」；批量模式按行输入 | `_resolve_generation_options()` 按模板自动带出推荐 `style_id`/`mode_id`，接口未显式传参时后端自动补全，前端无需理解参数组合 |
+| 03 任务与成片 | `frontend/components/TaskCenter.tsx` | 查看排队/生成中/已完成/失败、预览、下载、刷新历史 | `/api/tasks/{id}` + `/api/history` + SQLite `task_states` 持久化，轮询合并实时状态 |
+
+- **首屏聚合**：新增 `GET /api/bootstrap`，一次请求返回全部目录 + 系统真实状态；带 token 时附带用户额度、用量与充值套餐，避免旧版多点并发失败。系统状态同时在无 token 时可用。
+- **充值与合规**：`TopUpSheet.tsx` 替代旧 `alert()` 弹窗，支付宝已配置时跳 `pay_url`，未配置时走仅开发可用的 `mock_pay`；顶部/底部合规栏如实展示「AI生成」显式+隐式标识、静态人像贴图非口型同步、审核降级告警与 TTS 真实来源。
+- **替代旧组件**：页面入口 `app/page.tsx` 已挂载 `Workspace`，`globals.css` 为新布局重写；旧 `HistoryPanel.tsx` / `PackagesPanel.tsx` 不再接入主流程，其能力由 `TaskCenter.tsx` / `TopUpSheet.tsx` 承接。
+- **验证**：`backend` 15 项 unittest 通过（含 `/api/bootstrap` 与模板默认参数解析），`frontend` `npx tsc --noEmit` 与 `npm run build` 通过。受沙盒无 FFmpeg/外部服务限制，真实视频编码与真实网关调用仍未端到端验证。

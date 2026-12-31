@@ -1,0 +1,98 @@
+export type StyleInfo = {
+  style_id: string;
+  name: string;
+  description: string;
+};
+
+export type TemplateInfo = {
+  template_id: string;
+  name: string;
+  scenario: string;
+  style_id: string;
+  mode_id: string;
+  tags: string[];
+  script_starter: string;
+  input_hint: string;
+};
+
+export type SkillInfo = {
+  skill_id: string;
+  name: string;
+  scenario: string;
+  recommended_style_id: string;
+  recommended_mode_id: string;
+  input_hint: string;
+};
+
+export type ModeInfo = {
+  mode_id: string;
+  name: string;
+  description: string;
+  billing_unit: string;
+  credit_rate: number;
+  implementation_status: string;
+  status_note: string;
+  accepts_portrait: boolean;
+  accepts_scene_media: boolean;
+};
+
+export type VoiceInfo = {
+  voice_id: string;
+  name: string;
+  language: string;
+  provider: string;
+};
+
+export type PackageInfo = {
+  package_id: string;
+  name: string;
+  credits: number;
+  amount_cents: number;
+};
+
+export type SystemStatus = {
+  moderation_professional: boolean;
+  moderation_warning: string | null;
+  tts_provider: string;
+  ai_disclosure_text: string;
+  ai_provider_code: string;
+  max_concurrent_renders: number;
+  max_queued_tasks: number;
+};
+
+export type BootstrapData = {
+  styles: StyleInfo[];
+  templates: TemplateInfo[];
+  skills: SkillInfo[];
+  modes: ModeInfo[];
+  voices: VoiceInfo[];
+  system: SystemStatus;
+  user?: { email: string; credits: number };
+  usage?: { total_generations: number; today_generations: number };
+  packages?: PackageInfo[];
+};
+
+export type TaskView = {
+  task_id: string;
+  text: string;
+  style_id: string;
+  mode_id?: string | null;
+  template_id?: string | null;
+  status: "pending" | "running" | "done" | "failed" | null;
+  error?: string | null;
+  video_url?: string | null;
+  created_at?: number;
+  is_real_tts?: boolean | null;
+  tts_provider?: string | null;
+  qc?: { pass: boolean; issues: string[]; duration_sec: number; resolution: string } | null;
+  ai_disclosure?: boolean;
+  batch?: boolean;
+};
+
+export type AppliedPreset = {
+  label: string;
+  text: string;
+  styleId?: string;
+  templateId?: string;
+  modeId?: string;
+};

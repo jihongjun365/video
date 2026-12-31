@@ -234,7 +234,9 @@
 | P1 | 8 个行业模板 + `/api/templates`；`/api/generate/batch` 批量生成与原子扣额度；商业 TTS 网关适配与三级降级链；抖音文案结构拆解 + 原创提醒 | 商业 TTS 账号/音色授权；真人口型同步能力（诚实保留为未实现）；模板内容运营增厚 |
 | P2 | 音色目录 `/api/voices`（多语种 + JSON 扩展）；排队保护 429；`/api/usage` 用量统计；导出后清理逐帧 PNG | 对象存储/CDN、团队空间/API 开放、发布数据复盘 |
 
-验证状态：`backend` 13 项 unittest 全部通过，`frontend` `tsc --noEmit` 通过；外部服务真实调用与完整 FFmpeg 编码链路未在沙盒验证（详见各模块文档与 `ARCHITECTURE_AND_PRODUCT.md`）。
+| UI/流程重构 | 三步工作台（01 内容来源 / 02 文案与设置 / 03 任务与成片）；`GET /api/bootstrap` 首屏聚合；模板自动带出推荐风格与模式；复杂参数收进高级设置 | 真实支付/审核/TTS 网关端到端联调 |
+
+验证状态：`backend` 15 项 unittest 全部通过，`frontend` `tsc --noEmit` 与 `npm run build` 通过；外部服务真实调用与完整 FFmpeg 编码链路未在沙盒验证（详见各模块文档与 `ARCHITECTURE_AND_PRODUCT.md`）。
 
 ---
 

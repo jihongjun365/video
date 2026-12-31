@@ -136,6 +136,7 @@ class TtsTests(unittest.TestCase):
                     self.assertEqual(res2["provider"], "silence_fallback")
 
 
+
 class StateAndRegistryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -262,6 +263,23 @@ class ApiFlowTests(unittest.TestCase):
 
 
 
+    def test_bootstrap_and_template_defaults(self):
+        boot = self.client.get("/api/bootstrap", headers=self.headers).json()
+        for key in ("styles", "templates", "skills", "modes", "voices", "system", "user", "usage", "packages"):
+            self.assertIn(key, boot)
+        self.assertEqual(boot["user"]["email"], "api@test.com")
+        self.assertTrue(all(m["implementation_status"] in ("live", "partial") for m in boot["modes"]))
+
+        # 只传 template_id，后端应自动套用该模板推荐的风格与模式
+        r = self.client.post("/api/generate", headers=self.headers,
+                             json={"text": "模板默认参数测试", "template_id": "knowledge_explainer"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["credits_used"], 1)
+        task = self.client.get(f"/api/tasks/{r.json()['task_id']}", headers=self.headers).json()
+        gen = db.get_generation_task(r.json()["task_id"])
+        self.assertEqual(gen["style_id"], "hyperframes_explainer")
+        self.assertEqual(gen["mode_id"], "motion_explainer")
+
 class MigrationAndErrorFormatTests(unittest.TestCase):
     """旧版数据库升级 + 500 响应必须是 JSON（避免前端 res.json() 崩溃）"""
 
@@ -309,6 +327,7 @@ class MigrationAndErrorFormatTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 500)
             self.assertEqual(resp.json()["detail"], "服务器内部错误，请查看后端日志")
         shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

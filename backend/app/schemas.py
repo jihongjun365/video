@@ -18,6 +18,7 @@ class GenerateRequest(BaseModel):
 
 class GenerateResponse(BaseModel):
     task_id: str
+    credits_used: int = 1
 
 
 class BatchGenerateRequest(BaseModel):
