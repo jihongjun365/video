@@ -296,6 +296,157 @@ def resolve_options(preset: str = "standard", overrides: dict | None = None) -> 
     return base
 
 
+# ---------------------------------------------------------------- 口癖（口头禅）剔除
+#
+# 气口（静音）只是"沉默"的部分，真人说话还有大量**有声音的废字**：
+# "嗯"、"呃"、"那个"、"就是"、"然后"。把它们也剪掉，口播才真的像剪过的。
+#
+# 难点：中文里"那个/这个/就是"既可能是口头禅，也可能是实词
+# （"那个视频"、"这就是答案"）。**误剪实词比多留一个口头禅糟糕得多**，所以分级：
+#   safe       只剪语气词（嗯/呃/额/啊…），几乎不可能误伤；
+#   standard   safe + "那个/这个/就是"，但必须满足上下文条件（挨着明显停顿，或紧挨着重复一次）；
+#   aggressive safe + standard + 话语标记（然后/其实/反正/怎么说/对吧…），同样要上下文条件。
+#
+# 另外两条硬规则：单字持续超过 max_word_ms 的一律不剪（拉长的"嗯～～"其实是情绪，
+# 剪掉会像卡帧）；剪完剩下的片段太短时由 plan_keep_segments 的既有兜底处理。
+
+FILLER_PRESETS = ("off", "safe", "standard", "aggressive")
+
+# 纯语气词：单字或少数单字重复（"嗯嗯"）
+INTERJECTIONS = frozenset("嗯呃额啊唉唔哦噢咦呀哈呐")
+# 语义模糊、要靠上下文才能判定的口头禅
+HEDGE_WORDS = frozenset({"那个", "这个", "就是", "那", "这"})
+# 话语标记（aggressive 才剪）
+DISCOURSE_MARKERS = frozenset({"然后", "其实", "反正", "怎么说", "对吧", "你知道", "这样的话", "所以说"})
+
+# 判定"挨着停顿"的阈值：口头禅前后如果有明显空档，多半是在想词
+FILLER_PAUSE_MS = 350
+# 单个词超过这个时长就别剪了（拉长的"嗯"带情绪，剪掉像卡帧）
+FILLER_MAX_WORD_MS = 900
+# 口头禅本身要剪得比静音更贴：两侧只留这么点余量，避免把相邻字的起音削掉
+FILLER_PADDING_MS = 60
+
+
+def _normalize_word(text: str) -> str:
+    return "".join(ch for ch in (text or "") if ch.strip())
+
+
+def _is_interjection(text: str) -> bool:
+    """纯语气词：全部字符都是语气词且不超过 3 个字（"嗯"/"嗯嗯"/"啊呃"都算）"""
+    return bool(text) and len(text) <= 3 and all(ch in INTERJECTIONS for ch in text)
+
+
+def detect_filler_words(
+    words: list[dict],
+    preset: str = "safe",
+    pause_ms: int = FILLER_PAUSE_MS,
+    max_word_ms: int = FILLER_MAX_WORD_MS,
+) -> list[dict]:
+    """
+    从词级时间戳里挑出"可以剪掉的口癖"，返回 `[{"text","start_ms","end_ms","reason"}]`。
+
+    只做**语义判定**（剪不剪），几何上的余量由 `filler_cut_spans()` 负责 —— 两件事分开才好单测。
+    """
+    if preset not in FILLER_PRESETS or preset == "off":
+        return []
+
+    items = [w for w in (words or []) if _normalize_word(w.get("text"))]
+    picked: list[dict] = []
+
+    def gap_before(idx: int) -> int:
+        if idx == 0:
+            return 1 << 30  # 句首视为"前面是长停顿"
+        return int(items[idx]["start_ms"]) - int(items[idx - 1]["end_ms"])
+
+    def gap_after(idx: int) -> int:
+        if idx == len(items) - 1:
+            return 1 << 30  # 句尾同理
+        return int(items[idx + 1]["start_ms"]) - int(items[idx]["end_ms"])
+
+    for idx, word in enumerate(items):
+        text = _normalize_word(word.get("text"))
+        start, end = int(word.get("start_ms") or 0), int(word.get("end_ms") or 0)
+        if end - start > max_word_ms:
+            continue
+
+        reason = None
+        if _is_interjection(text):
+            reason = "语气词"
+        elif text in HEDGE_WORDS and preset in ("standard", "aggressive"):
+            repeated = (idx + 1 < len(items) and _normalize_word(items[idx + 1].get("text")) == text)
+            if repeated:
+                reason = "重复的口头禅"
+            elif gap_before(idx) >= pause_ms or gap_after(idx) >= pause_ms:
+                reason = "停顿旁的口头禅"
+        elif text in DISCOURSE_MARKERS and preset == "aggressive":
+            if gap_before(idx) >= pause_ms or gap_after(idx) >= pause_ms:
+                reason = "停顿旁的话语标记"
+
+        if reason:
+            picked.append({"text": text, "start_ms": start, "end_ms": end, "reason": reason})
+
+    return picked
+
+
+def filler_cut_spans(
+    fillers: list[dict], padding_ms: int = DEFAULT_PADDING_MS, filler_padding_ms: int = FILLER_PADDING_MS,
+) -> list[tuple[int, int]]:
+    """
+    把口癖词的时间戳换成"喂给 plan_keep_segments 的剪切区间"。
+
+    `plan_keep_segments` 会给每个剪切区间两侧留 `padding_ms` 的余量；口癖希望留得更少，
+    所以这里先把区间**反向加宽** `padding_ms - filler_padding_ms`，
+    最终净余量就是 `filler_padding_ms`。这个转换看着绕，但能复用同一套保留片段逻辑，
+    不必再写一份"口癖专用"的合并/边界代码。
+    """
+    widen = max(0, padding_ms - filler_padding_ms)
+    spans: list[tuple[int, int]] = []
+    for item in fillers or []:
+        start = max(0, int(item["start_ms"]) - widen)
+        end = max(start, int(item["end_ms"]) + widen)
+        spans.append((start, end))
+    return spans
+
+
+def merge_cut_spans(spans: list[tuple[int, int]], extra: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """把静音区间和口癖区间合成一份有序、不重叠的剪切列表（后面的 plan 会再合并一次，这里先保证输入干净）"""
+    merged = normalize_silences(list(spans or []) + list(extra or []))
+    return [(s.start_ms, s.end_ms) for s in merged]
+
+
+# 剪完之后至少要留下源片这么多比例的内容，否则视为"剪过头"并放弃口癖剔除。
+# 一条几乎空白的成片比"多留两个口头禅"糟糕得多；气口剪得太狠通常说明素材本身有问题，
+# 那种情况交给用户换档位，而不是我们擅自把视频剪没。
+MIN_KEEP_RATIO_WITH_FILLERS = 0.30
+
+
+def plan_keeps_with_fillers(
+    silences: list[tuple[int, int]] | list[Silence],
+    filler_spans: list[tuple[int, int]],
+    duration_ms: int,
+    min_gap_ms: int = DEFAULT_MIN_GAP_MS,
+    padding_ms: int = DEFAULT_PADDING_MS,
+    min_keep_ratio: float = MIN_KEEP_RATIO_WITH_FILLERS,
+) -> tuple[list[tuple[int, int]], bool]:
+    """
+    静音 + 口癖一起剪的保留计划。返回 `(keeps, fillers_applied)`。
+
+    只有当"加了口癖剔除之后"仍保留了源片至少 `min_keep_ratio` 的内容才采纳；
+    否则退回**只剪气口**的结果（`fillers_applied=False`），并把口癖数量写进 qc 供排查。
+    """
+    base = plan_keep_segments(silences, duration_ms, min_gap_ms=min_gap_ms, padding_ms=padding_ms)
+    if not filler_spans or duration_ms <= 0:
+        return base, False
+
+    combined = plan_keep_segments(
+        merge_cut_spans(list(silences or []), filler_spans),
+        duration_ms, min_gap_ms=min_gap_ms, padding_ms=padding_ms,
+    )
+    if total_kept_ms(combined) < duration_ms * min_keep_ratio:
+        return base, False
+    return combined, True
+
+
 # ---------------------------------------------------------------- FFmpeg 命令
 
 # 字幕 fontconfig 名称：生产镜像用 `apt-get install fonts-noto-cjk`（字体名 Noto Sans CJK SC）。

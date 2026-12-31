@@ -62,10 +62,14 @@ class TalkingHeadPlanRequest(BaseModel):
     min_silence_s: Optional[float] = None
     padding_ms: Optional[int] = None  # 气口两侧留多少余量
     min_gap_ms: Optional[int] = None  # 剪完短于这个长度的静音不剪
+    # 口癖剔除档位：off / safe(语气词) / standard(+停顿旁的"那个/这个") / aggressive(+话语标记)
+    # 识别口癖需要词级时间戳，也就是必须有语音识别；没有时自动跳过并在 qc 里说明
+    fillers: Literal["off", "safe", "standard", "aggressive"] = "off"
 
 
 class TalkingHeadRenderRequest(TalkingHeadPlanRequest):
     burn_subtitles: bool = True       # ASR 不可用时自动降级为"只剪不烧字幕"，并在 qc 里说明原因
+    fillers: Literal["off", "safe", "standard", "aggressive"] = "safe"  # 一键成片默认剔语气词
 
 
 class ExtractRequest(BaseModel):

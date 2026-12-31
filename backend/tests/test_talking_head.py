@@ -148,6 +148,94 @@ class SubtitleTests(unittest.TestCase):
         self.assertEqual(th.remap_words_after_cut([{"text": "x", "start_ms": 0, "end_ms": 1}], []), [])
 
 
+class FillerWordTests(unittest.TestCase):
+    """口癖剔除：宁可少剪，也不能把实词剪掉（"那个视频"里的"那个"不是口头禅）"""
+
+    def _words(self, items):
+        return [{"text": t, "start_ms": a, "end_ms": b} for t, a, b in items]
+
+    def test_safe_preset_only_cuts_interjections(self):
+        words = self._words([("嗯", 0, 200), ("大家", 200, 600), ("好", 600, 800), ("那个", 800, 1100)])
+        picked = th.detect_filler_words(words, preset="safe")
+        self.assertEqual([p["text"] for p in picked], ["嗯"])
+
+    def test_off_preset_cuts_nothing(self):
+        words = self._words([("嗯", 0, 200)])
+        self.assertEqual(th.detect_filler_words(words, preset="off"), [])
+        self.assertEqual(th.detect_filler_words(words, preset="不存在的档位"), [])
+
+    def test_hedge_word_next_to_pause_is_cut_in_standard(self):
+        # "那个"前面有 600ms 停顿 → 多半是在想词
+        words = self._words([("视频", 0, 900), ("那个", 1500, 1800), ("咱们", 1800, 2100)])
+        picked = th.detect_filler_words(words, preset="standard")
+        self.assertEqual([p["text"] for p in picked], ["那个"])
+        self.assertEqual(picked[0]["reason"], "停顿旁的口头禅")
+
+    def test_hedge_word_inside_sentence_is_kept(self):
+        """实词场景：语流里紧挨着的"那个"不剪（"那个视频"）"""
+        words = self._words([("看", 0, 200), ("那个", 220, 520), ("视频", 540, 900)])
+        self.assertEqual(th.detect_filler_words(words, preset="standard"), [])
+        self.assertEqual(th.detect_filler_words(words, preset="aggressive"), [])
+
+    def test_repeated_hedge_word_is_cut_even_without_pause(self):
+        words = self._words([("那个", 300, 550), ("那个", 560, 800), ("视频", 820, 1100)])
+        picked = th.detect_filler_words(words, preset="standard")
+        self.assertEqual([p["text"] for p in picked], ["那个"])
+        self.assertEqual(picked[0]["reason"], "重复的口头禅")
+
+    def test_discourse_markers_only_in_aggressive(self):
+        words = self._words([("说完了", 0, 700), ("然后", 1100, 1400), ("我们", 1400, 1700)])
+        self.assertEqual(th.detect_filler_words(words, preset="standard"), [])
+        self.assertEqual([p["text"] for p in th.detect_filler_words(words, preset="aggressive")], ["然后"])
+
+    def test_long_drawn_out_interjection_is_kept(self):
+        """拉长的"嗯～～"带情绪，剪掉像卡帧"""
+        words = self._words([("嗯", 0, 1500), ("对", 1600, 1800)])
+        self.assertEqual(th.detect_filler_words(words, preset="safe"), [])
+
+    def test_sentence_edges_count_as_pauses(self):
+        words = self._words([("那个", 0, 300), ("今天", 320, 700)])
+        self.assertEqual([p["text"] for p in th.detect_filler_words(words, preset="standard")], ["那个"])
+
+    def test_filler_spans_have_tighter_padding_than_silence(self):
+        fillers = [{"text": "嗯", "start_ms": 1000, "end_ms": 1200, "reason": "语气词"}]
+        # 静音余量 120ms，口癖只用 60ms → 区间反向加宽 60ms
+        self.assertEqual(th.filler_cut_spans(fillers, padding_ms=120, filler_padding_ms=60), [(940, 1260)])
+        # 余量比口癖还小时不加宽
+        self.assertEqual(th.filler_cut_spans(fillers, padding_ms=40, filler_padding_ms=60), [(1000, 1200)])
+
+    def test_merge_cut_spans_sorts_and_merges(self):
+        merged = th.merge_cut_spans([(3000, 4000)], [(2000, 2500), (3800, 4500)])
+        self.assertEqual(merged, [(2000, 2500), (3000, 4500)])
+
+    def test_fillers_do_not_swallow_the_whole_clip(self):
+        """极端情况：整段几乎都是口癖 → 放弃口癖剔除，退回"什么都没剪"的原片"""
+        words = self._words([("嗯", 0, 200), ("呃", 300, 500)])
+        picked = th.detect_filler_words(words, preset="safe")
+        spans = th.filler_cut_spans(picked)
+        keeps, applied = th.plan_keeps_with_fillers([], spans, 600, min_gap_ms=100, padding_ms=60)
+        self.assertEqual(keeps, [(0, 600)])
+        self.assertFalse(applied)
+
+    def test_fillers_applied_when_enough_content_remains(self):
+        """正常口播：剪掉开头一个"嗯"，剩下的内容足够多 → 采纳"""
+        words = self._words([("嗯", 0, 300), ("今天", 400, 3000), ("说", 3000, 3600)])
+        spans = th.filler_cut_spans(th.detect_filler_words(words, preset="safe"), padding_ms=120)
+        keeps, applied = th.plan_keeps_with_fillers([], spans, 3600)
+        self.assertTrue(applied)
+        # 口癖 0-300ms，净余量 60ms → 切到 360ms，再扣掉 120ms 的静音余量 → 从 240ms 开始保留
+        self.assertEqual(keeps, [(240, 3600)])
+
+    def test_filler_plus_silence_are_both_cut(self):
+        silences = [(1500, 2500)]
+        words = self._words([("嗯", 0, 250), ("内容", 400, 1500), ("继续", 2500, 3200)])
+        spans = th.filler_cut_spans(th.detect_filler_words(words, preset="safe"), padding_ms=120)
+        keeps, applied = th.plan_keeps_with_fillers(silences, spans, 3200)
+        self.assertTrue(applied)
+        # 开头口癖（净余量 60ms）与中间气口（两侧各 120ms）都剪掉
+        self.assertEqual(keeps, [(190, 1620), (2380, 3200)])
+
+
 class OptionPresetTests(unittest.TestCase):
     def test_presets_exist_with_expected_keys(self):
         for name in ("gentle", "standard", "aggressive"):

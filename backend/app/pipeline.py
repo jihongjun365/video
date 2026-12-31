@@ -95,6 +95,11 @@ async def run_talking_head(
         source_file = talking_head_service.source_path(source_id)
         caps = talking_head_service.require_ready()
         resolved = talking_head.resolve_options((options or {}).get("preset"), options)
+        # 口癖剔除档位（off/safe/standard/aggressive）；口癖识别依赖词级时间戳，也就是必须有 ASR
+        filler_preset = str((options or {}).get("fillers") or "off").strip().lower()
+        if filler_preset not in talking_head.FILLER_PRESETS:
+            filler_preset = "off"
+        want_fillers = filler_preset != "off"
 
         db.update_task_state(task_id, stage="读取视频信息")
         info = await asyncio.to_thread(talking_head_service.probe_source, source_file)
@@ -103,15 +108,46 @@ async def run_talking_head(
             talking_head_service.detect_silences,
             source_file, resolved["noise_db"], resolved["min_silence_s"],
         )
-        keeps = talking_head.plan_keep_segments(
-            silences, info["duration_ms"],
-            min_gap_ms=resolved["min_gap_ms"], padding_ms=resolved["padding_ms"],
-        )
+        # （保留片段在下面和有口癖时一起算：plan_keeps_with_fillers）
 
         # ② 字幕：能烧就烧；不能烧要如实说明原因，而不是静默出一版"没字幕"的成片
         subtitle = {"burned": False, "reason": None, "provider": None, "cue_count": 0, "srt_path": None}
         srt_path = None
         cues: list[dict] = []
+        words: list[dict] = []
+        words_provider = None
+        # 剔口癖也要词级时间戳：即使不烧字幕，只要开了口癖就得跑一次 ASR
+        need_words = bool(burn_subtitles or want_fillers)
+        if need_words and not caps["asr"]["available"]:
+            subtitle["reason"] = (
+                "未启用语音识别（TinyASR 未就绪且未配置 TALKING_HEAD_ASR_CMD）："
+                + ("无法自动生成字幕；" if burn_subtitles else "")
+                + ("口癖剔除也需要词级时间戳，本次跳过；" if want_fillers else "")
+                + "仅做气口剪辑"
+            )
+        elif need_words:
+            db.update_task_state(task_id, stage="语音识别（生成字幕/识别口癖）")
+            try:
+                words, words_provider = await asyncio.to_thread(
+                    talking_head_service.transcribe_words, source_file, task_dir
+                )
+            except Exception as e:  # noqa: BLE001 —— ASR 挂了不能拖垮剪辑本身
+                # 用户要的首要是"剪好的视频"：识别失败就降级成"只剪气口"，写清原因，
+                # 而不是让整条任务失败退款（那样用户连气口都白剪了）
+                words, words_provider = [], None
+                subtitle["reason"] = f"语音识别失败，本次只做气口剪辑：{e}"
+
+        # ①' 口癖剔除：需要词级时间戳，能拿到才做
+        fillers: list[dict] = []
+        filler_spans: list[tuple[int, int]] = []
+        if want_fillers and words:
+            fillers = talking_head.detect_filler_words(words, preset=filler_preset)
+            filler_spans = talking_head.filler_cut_spans(fillers, padding_ms=resolved["padding_ms"])
+        keeps, fillers_applied = talking_head.plan_keeps_with_fillers(
+            silences, filler_spans, info["duration_ms"],
+            min_gap_ms=resolved["min_gap_ms"], padding_ms=resolved["padding_ms"],
+        )
+
         if burn_subtitles:
             if not caps["libass"]:
                 subtitle["reason"] = "服务器 FFmpeg 未编译 libass（subtitles 滤镜），无法烧字幕；本次只出剪辑成片"
@@ -121,34 +157,23 @@ async def run_talking_head(
                     "未找到可用中文字体（需 fonts-noto-cjk 或 CJK_FONT_PATH），"
                     "为避免烧出豆腐块字幕，本次不烧字幕；可参考 SRT 自行加字幕"
                 )
-            elif not caps["asr"]["available"]:
-                subtitle["reason"] = (
-                    "未启用语音识别（TinyASR 未就绪且未配置 TALKING_HEAD_ASR_CMD），无法自动生成字幕；"
-                    "本次只出剪辑成片。字幕需要词级时间戳，纯靠音量检测做不出来"
-                )
+            elif not words:
+                # 走到这里有三种情况：ASR 不可用 / ASR 失败 / 识别出空结果，reason 已经在上面写过
+                subtitle.setdefault("reason", "语音识别没有返回可用文本，本次没有字幕")
             else:
-                db.update_task_state(task_id, stage="语音识别（生成字幕）")
-                try:
-                    words, provider = await asyncio.to_thread(
-                        talking_head_service.transcribe_words, source_file, task_dir
-                    )
-                except Exception as e:  # noqa: BLE001 —— ASR 挂了不能拖垮剪辑本身
-                    # 用户要的首要是"剪好的视频"：识别失败就降级成无字幕成片 + 写清原因，
-                    # 而不是让整条任务失败退款（那样用户连气口都白剪了）
-                    words, provider = [], None
-                    subtitle["reason"] = f"语音识别失败，本次只出剪辑成片：{e}"
-                # 字幕必须跟着剪切重排时间轴，否则剪完整体错位
+                # 字幕必须跟着剪切重排时间轴，否则剪完整体错位；
+                # 被剪掉的口癖词也会在重映射时自动丢弃（词落在剪切区间内）
                 remapped = talking_head.remap_words_after_cut(words, keeps)
                 srt_text = talking_head.build_srt(remapped)
                 srt_path = talking_head_service.write_srt(srt_text, task_dir)
                 cues = talking_head.group_words_into_cues(remapped)
                 subtitle.update({
-                    "burned": bool(srt_path), "provider": provider,
+                    "burned": bool(srt_path), "provider": words_provider,
                     "cue_count": len(cues),
                     "srt_path": srt_path, "word_count": len(remapped),
                     "font": caps["subtitle_font"],
                 })
-                if not srt_path and not subtitle.get("reason"):
+                if not srt_path:
                     subtitle["reason"] = "语音识别没有返回可用文本，本次没有字幕"
 
         plan = {
@@ -159,6 +184,15 @@ async def run_talking_head(
             "keeps": keeps,
             "kept_ms": talking_head.total_kept_ms(keeps),
             "cut_ratio": round(talking_head.cut_ratio(keeps, info["duration_ms"]), 4),
+            "fillers": {
+                "preset": filler_preset,
+                "detected": fillers,
+                "applied": fillers_applied,
+                "reason": None if (not want_fillers or fillers_applied) else (
+                    "口癖剔除会让成片只剩不到 30% 的内容，已放弃（只剪气口）" if filler_spans
+                    else "没有识别到需要剔除的口癖"
+                ),
+            },
             "subtitle": subtitle,
         }
         with open(os.path.join(task_dir, "plan.json"), "w", encoding="utf-8") as f:
@@ -204,6 +238,12 @@ async def run_talking_head(
             "output_duration_ms": talking_head.total_kept_ms(keeps),
             "cut_ratio": plan["cut_ratio"],
             "cut_count": max(0, len(keeps) - 1),
+            "fillers": {
+                "preset": filler_preset,
+                "detected": len(fillers),
+                "applied": fillers_applied,
+                "texts": [f["text"] for f in fillers][:20],
+            },
             "options": resolved,
             "subtitle": {k: v for k, v in subtitle.items() if k != "srt_path"},
         }

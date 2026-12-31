@@ -34,6 +34,12 @@ type Plan = {
   cut_count: number;
   subtitle_available: boolean;
   subtitle_reason: string | null;
+  fillers?: {
+    preset: string;
+    available: boolean;
+    presets: Record<string, string>;
+    reason: string | null;
+  };
 };
 
 type TaskView = {
@@ -99,6 +105,7 @@ export default function TalkingHeadPanel({
   const [fileName, setFileName] = useState<string>("");
   const [preset, setPreset] = useState("standard");
   const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [fillers, setFillers] = useState("safe");
   const [plan, setPlan] = useState<Plan | null>(null);
   const [uploading, setUploading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -175,7 +182,7 @@ export default function TalkingHeadPanel({
       const next = await apiFetch<Plan>("/api/talking_head/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ source_id: sourceId, preset, burn_subtitles: burnSubtitles }),
+        body: JSON.stringify({ source_id: sourceId, preset, burn_subtitles: burnSubtitles, fillers }),
       });
       setPlan(next);
     } catch (err: any) {
@@ -198,7 +205,7 @@ export default function TalkingHeadPanel({
       const res = await apiFetch<{ task_id: string; credits_used: number }>("/api/talking_head/render", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ source_id: sourceId, preset, burn_subtitles: burnSubtitles }),
+        body: JSON.stringify({ source_id: sourceId, preset, burn_subtitles: burnSubtitles, fillers }),
       });
       onCreditsChanged(Math.max(0, credits - res.credits_used));
       setTask({ task_id: res.task_id, status: "pending" });
@@ -323,6 +330,24 @@ export default function TalkingHeadPanel({
         )}
       </label>
 
+      <p className="field-label">口癖剔除（嗯/呃/那个/然后，需要语音识别）</p>
+      <select value={fillers} onChange={(e) => { setFillers(e.target.value); setPlan(null); }}>
+        {(plan?.fillers?.presets
+          ? Object.entries(plan.fillers.presets)
+          : [
+              ["off", "不剔除"],
+              ["safe", "只剪语气词（嗯/呃/啊），最安全"],
+              ["standard", "safe + 停顿旁的「那个/这个/就是」"],
+              ["aggressive", "standard + 话语标记（然后/其实/反正）"],
+            ]
+        ).map(([key, label]) => (
+          <option key={key} value={key}>{label}</option>
+        ))}
+      </select>
+      {plan?.fillers && !plan.fillers.available && (
+        <p className="muted-xs">口癖剔除不可用：{plan.fillers.reason}</p>
+      )}
+
       <div className="chip-row" style={{ marginTop: 12 }}>
         <button type="button" className="btn-secondary" disabled={!sourceId || analyzing} onClick={handleAnalyze}>
           {analyzing ? "分析中…" : "先看剪辑计划（不扣额度）"}
@@ -339,6 +364,9 @@ export default function TalkingHeadPanel({
           <p className="muted-xs">
             分辨率 {plan.source.width}×{plan.source.height} · {plan.source.fps.toFixed(1)}fps
             {plan.subtitle_available ? " · 会烧入字幕" : ` · 不加字幕（${plan.subtitle_reason || "不可用"}）`}
+            {plan.fillers && plan.fillers.preset !== "off"
+              ? ` · 口癖剔除：${plan.fillers.presets[plan.fillers.preset] || plan.fillers.preset}${plan.fillers.available ? "" : "（不可用）"}`
+              : ""}
           </p>
         </div>
       )}
@@ -384,6 +412,10 @@ export default function TalkingHeadPanel({
           {task.qc?.talking_head && (
             <p className="muted-xs">
               剪掉 {(((task.qc.talking_head as any).cut_ratio ?? 0) * 100).toFixed(1)}%
+              {" · "}
+              口癖 {((task.qc.talking_head as any).fillers?.applied
+                ? `已剔除 ${(task.qc.talking_head as any).fillers.detected} 处`
+                : "未剔除")}
               {" · "}
               字幕 {((task.qc.talking_head as any).subtitle?.burned ? "已烧入" : "未烧入")}
               {((task.qc.talking_head as any).subtitle?.reason

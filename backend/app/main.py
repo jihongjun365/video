@@ -448,6 +448,17 @@ def talking_head_plan(
         "kept_ms": talking_head.total_kept_ms(keeps),
         "cut_ratio": round(talking_head.cut_ratio(keeps, info["duration_ms"]), 4),
         "cut_count": max(0, len(keeps) - 1),
+        "fillers": {
+            "preset": req.fillers,
+            "available": asr_ready,
+            "presets": {name: label for name, label in (
+                ("off", "不剔除"),
+                ("safe", "只剪语气词（嗯/呃/啊），最安全"),
+                ("standard", "safe + 停顿旁的「那个/这个/就是」"),
+                ("aggressive", "standard + 话语标记（然后/其实/反正）"),
+            )},
+            "reason": None if asr_ready else "口癖识别需要词级时间戳（语音识别），当前未启用",
+        },
         "subtitle_available": bool(caps["libass"] and asr_ready),
         "subtitle_reason": None if (caps["libass"] and asr_ready) else (
             "服务器 FFmpeg 未编译 libass，无法烧字幕" if not caps["libass"]
@@ -499,7 +510,8 @@ async def talking_head_render(
         "source_id": req.source_id,
         "user_id": current_user["id"],
         "credits_used": cost,
-        "options": resolved,
+        # fillers 放在 options 里一起下发：pipeline 只认 dict，不关心入口是哪个接口
+        "options": {**resolved, "fillers": req.fillers},
         "burn_subtitles": req.burn_subtitles,
     })
     return GenerateResponse(task_id=task_id, credits_used=cost)
