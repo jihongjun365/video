@@ -225,3 +225,7 @@ Pillow 的 `textlength()` 遇到含 `
 ### 配音（TTS）：升级 edge-tts + 离线 Piper 兜底 + 失败原因可见
 
 生成的视频没声音，本质是配音链全挂后静默降级为静音占位：项目原锁定 `edge-tts==6.1.12`，与微软 2026 年的 `Sec-MS-GEC v2` 鉴权不匹配（7.3.0 起才支持），且旧代码把异常吞掉了。现升级到 7.4.3，降级链为 **商业网关 → edge-tts → Piper（离线、MIT、免费） → 静音**，每一步失败原因写入 `qc.tts.error/attempts` 并在前端展示；新增 `GET /api/tts/status`、`POST /api/tts/test` 诊断接口，`TTS_REQUIRE_REAL=1` 可让任务失败退额度而不是产出哑视频。详见 `DEPLOYMENT.md` 末节。
+
+### 运营管理端（独立 Python 后台）
+
+`backend/app/admin_console.py` 提供挂在 `/admin` 的服务端渲染后台（纯 Python，不参与前端构建）：概览统计与近 7 天趋势、用户搜索与人工补扣额度、订单/任务列表（含失败原因与配音渠道）、兑换码批量生成、TTS/审核系统状态。登录用 `ADMIN_EMAILS` 白名单邮箱（先在用户端注册），会话为 HttpOnly + SameSite=Lax Cookie。前端仅有一层透明代理 `frontend/app/admin/[[...path]]/route.ts`。详见 `DEPLOYMENT.md`「运营管理端」一节。

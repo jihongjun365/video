@@ -314,3 +314,71 @@ docker compose up -d --force-recreate backend
 **如实说明**：Piper 分支按 `piper-tts==1.9.3` 的公开 API 实现，但开发环境无法访问 Hugging Face，
 **没有下载中文模型做过真实合成验证**；未安装/缺模型时会记录原因并继续降级，不会假装成功。
 部署后请用上面的第 3 步实测一次。若提示中文音素化缺 `g2pw` 资源，按 piper-tts 文档补齐后再试。
+
+---
+
+## 运营管理端（独立 Python 后台，服务端渲染）
+
+### 是什么
+
+`backend/app/admin_console.py`：一个独立的 FastAPI 子应用，挂在后端 `/admin` 下，
+**纯 Python 服务端渲染 HTML**（没有 Node 构建、不参与前端打包），视觉沿用用户端的深色 + 琥珀色主题。
+前端只加了一层透明反向代理 `frontend/app/admin/[[...path]]/route.ts`，让你用主域名就能进。
+
+### 怎么进
+
+1. 服务器 `backend/.env` 配置管理员邮箱（逗号分隔），然后重建后端：
+
+```bash
+ADMIN_EMAILS=admin@yourdomain.com
+docker compose up -d --build --force-recreate backend
+```
+
+2. 用该邮箱在**用户端先注册一个账号**（密码 ≥6 位）：用户端首页登录/注册，或
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@yourdomain.com","password":"你的密码"}'
+```
+
+3. 浏览器打开：`https://你的域名/admin/`（经前端代理）或 `http://服务器IP:8000/admin/`（直连后端）
+
+### 包含哪些页面
+
+| 页面 | 路径 | 能做什么 |
+|---|---|---|
+| 概览 | `/admin/dashboard` | 用户数/生成数/今日生成/失败数/订单/收入 卡片、近 7 天生成量柱状、最近任务与订单、配音与审核状态 |
+| 用户 | `/admin/users` | 邮箱搜索、分页、**人工补/扣额度**（客服补偿） |
+| 订单 | `/admin/orders` | 按 status 筛选（pending/paid/failed）、金额与渠道 |
+| 任务 | `/admin/tasks` | 按状态筛选，直接看到失败原因和本次用的配音渠道 |
+| 兑换码 | `/admin/redeem` | 批量生成兑换码（额度/次数/前缀），查看已用次数 |
+| 系统状态 | `/admin/system` | TTS 各渠道与版本、Piper 模型是否就位、审核渠道、APP_ENV、管理员白名单 |
+
+### 权限与安全（如实说明）
+
+- 鉴权沿用项目现有最小实现：**邮箱在 `ADMIN_EMAILS` 里就是管理员**，没有 RBAC、没有操作审计表；
+- 登录态是 HMAC 令牌放在 **HttpOnly + SameSite=Lax** Cookie 里，7 天过期；
+- 表单采用「POST → 303 重定向」，SameSite=Lax 能挡住跨站表单提交，但**没有独立 CSRF token**；
+- 人工调整额度只打印在容器日志里（`[admin] 调整额度 by=...`），要追责请补 `admin_actions` 审计表；
+- 建议在 nginx 上再叠一层限制，例如只允许办公网访问：
+
+```nginx
+location /admin/ {
+    allow 203.0.113.0/24;   # 你的办公网
+    deny all;
+    proxy_pass http://127.0.0.1:3000;   # 前端代理；如需直连后端改成 8000
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+### 新增/改动的代码
+
+- `backend/app/admin_console.py`：整个管理端（路由、页面、样式、鉴权）
+- `backend/app/db.py`：新增 `admin_list_users / admin_list_orders / admin_list_tasks /
+  admin_list_redemption_codes / admin_adjust_credits / admin_daily_series`
+- `backend/app/main.py`：`admin_console.mount(app)` 挂载到 `/admin`
+- `frontend/app/admin/[[...path]]/route.ts`：同域反向代理（转发 Cookie 与表单）
+- `backend/tests/test_admin_console.py`：14 项测试（未登录跳转、非白名单拒绝、伪造 Cookie、
+  写操作必须登录、额度不为负、兑换码生成、XSS 转义、退出登录）

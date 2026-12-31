@@ -35,6 +35,7 @@ from . import (
     batch_factory,
 )
 from .styles import list_styles, get_style
+from . import admin_console
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -67,6 +68,9 @@ app.add_middleware(
 )
 
 app.mount("/storage", StaticFiles(directory=pipeline.STORAGE_DIR), name="storage")
+
+# 运营管理端：独立的 Python 服务端渲染后台，与用户端前端完全分开（见 admin_console.py）
+admin_console.mount(app)
 
 
 ADMIN_EMAILS = set(os.environ.get("ADMIN_EMAILS", "").split(","))
