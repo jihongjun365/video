@@ -223,3 +223,23 @@ docker compose up -d --force-recreate backend
   若明显偏低，多半是 `TINYASR_LANG` 与模型不匹配（中文用 `zh`）。
 - 同一套 `transcribe_audio()` 也可用于「拆解爆款视频」：把 `video_extract` 拿到的无水印地址
   用 ffmpeg 抽音轨后转写，得到真实口播文案（当前只取到了视频描述文字，尚未接入，属下一步）。
+
+---
+
+## 常见报错：`can't measure length of multiline text`
+
+**原因**：Pillow 的 `ImageDraw.textlength()`（内部 `FreeTypeFont.getlength()`）只要文本里含 `\n` 就直接抛
+`ValueError: can't measure length of multiline text`。卡片标题、图解元素、字幕条都是单行排版，
+用户文案如果是多行的（一行一句、句末不带标点，或从别处粘贴带换行），换行符会一路带进渲染环节，
+整条任务失败。
+
+**已在代码里修掉（两道防线）**：
+
+1. `script_builder.split_into_scenes()` 现在把换行也当作句子边界，场景文本/卡片标题在入口就被压成单行
+   （`text_layout.single_line`），LLM 抽取结果同样会被压平；
+2. `renderer.py` / `hyperframes_renderer.py` 的所有文本测量改走 `text_layout.measure_width()`，
+   多行文本按最长行取宽、绝不抛异常；顺带修掉了图解风英文字体写死
+   `/usr/share/fonts/liberation-sans/...`（Debian 实际路径是 `truetype/liberation/`，带英文副字幕会 OSError）的问题。
+
+**部署更新**：`git pull` 后 `docker compose up -d --build --force-recreate backend`。
+回归测试见 `backend/tests/test_text_layout.py`（含原始故障复现：多行文案走完整分镜 + 逐帧渲染）。

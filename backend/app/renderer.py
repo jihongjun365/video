@@ -15,6 +15,7 @@ import os
 import math
 from PIL import Image, ImageDraw, ImageFont
 
+from .text_layout import measure_width, single_line
 from .styles import StylePack
 
 # 字体路径：Linux 服务器上常见的开源中文字体位置，部署时请确认字体文件实际存在，
@@ -126,8 +127,10 @@ def render_title(draw_img: Image.Image, style: StylePack, title: str, highlight:
     alpha = int(255 * max(0, min(1, opacity)))
 
     font = get_font(style.title_font_size)
-    text_w = draw.textlength(title, font=font)
-    hl_w = draw.textlength(highlight, font=font) if highlight else 0
+    title = single_line(title)          # Pillow 测量多行文本会抛 ValueError，这里统一压成单行
+    highlight = single_line(highlight) if highlight else None
+    text_w = measure_width(draw, title, font)
+    hl_w = measure_width(draw, highlight, font) if highlight else 0
     total_w = text_w + (hl_w + 20 if highlight else 0)
 
     cx, cy = W // 2, int(H * 0.32)
@@ -165,15 +168,15 @@ def render_subtitle(draw_img: Image.Image, style: StylePack, words: list[dict], 
 
     if style.subtitle_mode == "typewriter":
         visible = [w["text"] for w in words if local_ms >= w["start_ms"]]
-        text = "".join(visible)
-        tw = draw.textlength(text, font=font_normal)
+        text = single_line("".join(visible))
+        tw = measure_width(draw, text, font_normal)
         draw.text((W // 2 - tw // 2, int(H * 0.78)), text, font=font_normal, fill=tuple(style.text_color) + (255,))
         return
 
     widths = []
     for w in words:
         f = font_active if (w["start_ms"] <= local_ms <= w["end_ms"]) else font_normal
-        widths.append(draw.textlength(w["text"], font=f))
+        widths.append(measure_width(draw, w["text"], f))
     total_w = sum(widths) + 14 * (len(words) - 1)
     x = W // 2 - total_w // 2
     y = int(H * 0.78)
@@ -185,7 +188,7 @@ def render_subtitle(draw_img: Image.Image, style: StylePack, words: list[dict], 
             tuple(style.highlight_color[:3]) + (255,) if is_active
             else (tuple(style.text_color) + (255,) if has_appeared else tuple(style.text_color) + (90,))
         )
-        draw.text((x, y), w["text"], font=font, fill=color)
+        draw.text((x, y), single_line(w["text"]), font=font, fill=color)
         x += wid + 14
 
 
@@ -204,7 +207,7 @@ def render_ai_disclosure_label(draw_img: Image.Image, W: int, H: int) -> None:
 
     draw = ImageDraw.Draw(draw_img, "RGBA")
     font = get_font(22)
-    text_w = draw.textlength(DISCLOSURE_TEXT, font=font)
+    text_w = measure_width(draw, DISCLOSURE_TEXT, font)
     box_w, box_h = int(text_w) + 24, 38
     x, y = W - box_w - 16, H - box_h - 16
     # 加半透明深色底，保证在浅色风格（图标动画风/知识图解风）上也清晰可见

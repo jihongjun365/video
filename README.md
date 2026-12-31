@@ -216,3 +216,8 @@ npm run dev
 ### 本地语音识别（TinyASR）：字幕对齐 + 配音质检
 
 [TinyASR](https://github.com/dkaraush/tinyasr) 是**离线、免费、Apache-2.0 可商用**的 ASR 模型（中文 35.5 MiB，自带词级时间戳）。它是「语音→文字」，**不能当 TTS 用**，因此接在 TTS 之后：用真实时间轴把字幕对齐到配音（替代按字数估算），并用「转写 vs 原文」的相似度自动发现念错/截断/静音（写入 `qc.asr`）。字幕文字仍取原文，只借用它的时间轴；未编译原生库时如实降级并在 `qc.subtitle_alignment` 标记 `estimated`。启用：`bash scripts/build_tinyasr.sh`（需 Rust）。
+
+### 多行文案渲染修复
+
+Pillow 的 `textlength()` 遇到含 `
+` 的文本会抛 `can't measure length of multiline text`，导致多行文案整条任务失败。现在换行在 `split_into_scenes()` 就被当作句子边界（`text_layout.single_line` 兜底压平），渲染器所有文本测量统一改走 `text_layout.measure_width()`；同时修掉知识图解风英文字体写死路径导致的 `OSError`。回归测试见 `backend/tests/test_text_layout.py`。

@@ -16,9 +16,11 @@ HyperFrames 风格元素渲染器 —— 对应 PRD 第九章验证过的"知识
 - 双语字幕条的英文翻译是空的（没有接入翻译API），如实留空，不伪造翻译内容。
 """
 import math
+import os
 from PIL import Image, ImageDraw, ImageFont
 
 from .ai_disclosure import DISCLOSURE_TEXT
+from .text_layout import measure_width, single_line
 from .renderer import get_font as _get_cn_font  # 复用 renderer.py 已解析好的中文字体路径（仅字体路径）
 
 
@@ -60,8 +62,8 @@ def draw_info_card(img, label, title, pos, local_ms, enter_at_ms, card_color=(25
     if scale > 0.9:
         f_label = _get_cn_font(15)
         f_title = _get_cn_font(28)
-        draw.text((x + 18, y + 14), label, font=f_label, fill=(150, 150, 150, alpha))
-        draw.text((x + 18, y + 40), title, font=f_title, fill=(20, 20, 20, alpha))
+        draw.text((x + 18, y + 14), single_line(label), font=f_label, fill=(150, 150, 150, alpha))
+        draw.text((x + 18, y + 40), single_line(title), font=f_title, fill=(20, 20, 20, alpha))
 
 
 def draw_speech_bubble(img, text, pos, local_ms, enter_at_ms):
@@ -70,7 +72,8 @@ def draw_speech_bubble(img, text, pos, local_ms, enter_at_ms):
         return
     draw = ImageDraw.Draw(img, "RGBA")
     f = _get_cn_font(24)
-    text_w = draw.textlength(text, font=f)
+    text = single_line(text)
+    text_w = measure_width(draw, text, f)
     w, h = int((text_w + 50) * scale), int(56 * scale)
     x, y = pos
     box = [x, y, x + w, y + h]
@@ -93,7 +96,7 @@ def draw_checklist(img, items, pos, local_ms, enter_at_ms, stagger_ms=250):
         alpha = int(255 * opacity)
         yy = y + i * 46
         draw.rectangle([x, yy, x + 22, yy + 22], outline=(50, 50, 50, alpha), width=2)
-        draw.text((x + 34, yy - 2), item, font=f, fill=(20, 20, 20, alpha))
+        draw.text((x + 34, yy - 2), single_line(item), font=f, fill=(20, 20, 20, alpha))
 
 
 def draw_gauge_meter(img, value, pos, local_ms, enter_at_ms, label="参考指标"):
@@ -137,7 +140,7 @@ def draw_phone_frame_portrait(img, pos, size, local_ms, enter_at_ms, badge_text=
     cx, cy = (portrait_box[0] + portrait_box[2]) // 2, (portrait_box[1] + portrait_box[3]) // 2
     f_icon = _get_cn_font(24)
     label = "人像位"
-    tw = draw.textlength(label, font=f_icon)
+    tw = measure_width(draw, label, f_icon)
     draw.text((cx - tw / 2, cy - 12), label, font=f_icon, fill=(140, 140, 135, alpha))
 
 
@@ -153,9 +156,11 @@ def draw_caption_bar(img, cn_text, en_text, W, H, local_ms, enter_at_ms):
     y = H - 150
     draw.rounded_rectangle([x, y, x + bar_w, y + bar_h], radius=16, fill=(30, 40, 35, alpha))
     f_cn = _get_cn_font(26)
+    cn_text = single_line(cn_text)
+    en_text = single_line(en_text) if en_text else ""
     draw.text((x + 26, y + 14), cn_text, font=f_cn, fill=(255, 255, 255, alpha))
     if en_text:
-        f_en = ImageFont.truetype("/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", 18)
+        f_en = _get_en_font(18)
         draw.text((x + 26, y + 56), en_text, font=f_en, fill=(220, 220, 220, int(alpha * 0.85)))
 
 
@@ -175,7 +180,7 @@ def render_ai_disclosure_label(img: Image.Image, W: int, H: int) -> None:
     保持两套渲染引擎独立，见 AGENT_RULES.md 规则二与规则三）。"""
     draw = ImageDraw.Draw(img, "RGBA")
     font = _get_cn_font(22)
-    text_w = draw.textlength(DISCLOSURE_TEXT, font=font)
+    text_w = measure_width(draw, DISCLOSURE_TEXT, font)
     box_w, box_h = int(text_w) + 24, 38
     x, y = W - box_w - 16, 16  # 放在右上角，避开底部字幕条
     draw.rounded_rectangle([x, y, x + box_w, y + box_h], radius=8, fill=(0, 0, 0, 140))
@@ -208,3 +213,23 @@ def render_hyperframes_video_frames(scene_script: dict, style, out_dir: str) -> 
             frame.convert("RGB").save(f"{out_dir}/frame_{frame_idx:06d}.png")
             frame_idx += 1
     return frame_idx
+
+
+# 英文副字幕字体候选：Debian 的 fonts-liberation 装在 truetype/liberation 下，
+# 旧代码写死的是不存在的 liberation-sans 目录（任何带英文副字幕的场景都会 OSError）。
+# 找不到就用中文正文字体渲染英文——CJK 字体本身包含拉丁字形，总比整帧渲染失败好。
+_EN_FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+]
+
+
+def _get_en_font(size: int):
+    for path in _EN_FONT_CANDIDATES:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+    return _get_cn_font(size)

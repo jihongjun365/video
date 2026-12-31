@@ -14,15 +14,23 @@ PRD 第七/八章诊断过："按字数平均分配时间戳"是字幕显得呆�
 """
 import re
 
+from .text_layout import single_line
+
 CHARS_PER_SECOND = 4.2  # 中文正常语速粗略估算，供"按字符数估算时长"兜底使用
 
 
 def split_into_scenes(text: str, max_scenes: int = 6) -> list[str]:
-    """按中文/英文句末标点切分文案为若干场景文本"""
+    """
+    按中文/英文句末标点**以及换行**切分文案为若干场景文本。
+
+    换行必须当作句子边界：多行文案（一行一句、句末没标点）在旧实现里会被当成一个场景，
+    换行符一路带进卡片标题，Pillow 测量多行文本时抛
+    "can't measure length of multiline text" 导致整个任务渲染失败。
+    """
     text = text.strip()
     if not text:
         return []
-    parts = re.split(r"(?<=[。！？!?])\s*", text)
+    parts = re.split(r"(?<=[。！？!?])[\s\u2028\u2029]*|[\r\n\u2028\u2029]+", text)
     parts = [p.strip() for p in parts if p.strip()]
     if not parts:
         parts = [text]
@@ -69,8 +77,9 @@ def build_scene_script(text: str, style_id: str, resolution=(1080, 1920), fps=30
     scene_texts = split_into_scenes(text, max_scenes=max_scenes)
     scenes = []
     for text_part in scene_texts:
+        text_part = single_line(text_part)  # 兜底：场景文本不允许含换行
         duration_ms = max(1800, int(len(text_part) / CHARS_PER_SECOND * 1000) + 600)
-        title = text_part[:18]  # 卡片标题截断，避免过长卡片溢出画面
+        title = single_line(text_part[:18])  # 卡片标题截断；single_line 防止多行标题撑爆卡片
         words = estimate_word_timestamps(text_part, total_duration_ms=duration_ms - 400)
         scenes.append({
             "duration_ms": duration_ms,
@@ -120,7 +129,11 @@ async def build_hyperframes_scene_script(text: str, resolution=(1920, 1080), fps
         checklist_items = [s[:16] for s in (sentences[2:] if len(sentences) > 2 else sentences[:1])]
         content_source = "heuristic"
 
-    caption_text = text.strip()[:40]
+    caption_text = single_line(text)[:40]
+    headline_text = single_line(headline_text)
+    info_card_title = single_line(info_card_title)
+    speech_text = single_line(speech_text)
+    checklist_items = [single_line(i) for i in checklist_items if single_line(i)] or [single_line(text)[:16]]
     duration_ms = max(4000, int(len(text) / CHARS_PER_SECOND * 1000) + 1500)
 
     elements = [
