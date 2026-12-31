@@ -496,3 +496,49 @@ ban_user / unban_user / refund_order / mark_order_paid / rerun_task / delete_tas
 > 沙盒里渲染任务会因为缺中文字体失败（生产镜像装了 `fonts-noto-cjk`），正好验证了"失败按实际单价退款"这条链路。
 
 **边界**：积分规则只决定扣多少，不反映真实成本；重跑任务（管理端）不扣积分；退款/补单是订单维度，与积分规则相互独立。
+
+## 对话规则与兑换码规则
+
+两块规则都在运营管理端可视化配置，存 SQLite `app_settings`，**保存即生效、无需重启**，改动全部写入 `admin_actions` 审计。
+
+### 1. 对话规则 `/admin/dialog`
+
+约束「AI 生成口播文案」时的话术规范：
+
+| 配置项 | 作用 | 默认 |
+|---|---|---|
+| `dialog.tone` | 语气（professional / friendly / passionate / plain） | professional |
+| `dialog.platform` | 平台约束（douyin / channels / xiaohongshu / generic） | generic |
+| `dialog.max_chars` | 单条字数上限，超出按标点截断 | 600（=系统原上限，即默认不额外收紧） |
+| `dialog.cta` | 结尾行动号召，缺失时自动补齐 | 空 |
+| `dialog.banned_phrases` | 表述规范词（逗号分隔），命中**只提示不删改** | 空 |
+| `dialog.extra_instructions` | 附加要求，原样拼进 prompt | 空 |
+
+生效位置：
+
+- `batch_factory.generate_scripts` 的 LLM 引擎：`build_prompt_suffix()` 拼在上述 prompt 末尾；
+- 两个引擎的结果都过一遍 `apply_to_script()`：超长截断（尽量在标点处切）、补 CTA（先清理句尾逗号避免「，。点我领取」）、命中表述词写入提示；
+- `POST /api/scripts/generate` 返回新增 `rule_issues: list[str]`，用户端文案区展示前 8 条并提示人工确认。
+
+> **红线（AGENT_RULES 规则三）**：`banned_phrases` 是业务话术规范（广告法极限词、竞品名），**不替代内容安全审核**，
+> 也不允许被当成"敏感词库"来关闭专业审核开关。内容安全仍由 `content_moderation.py` 走阿里云/腾讯云判定。
+> 页面上明确写了这一段边界说明。
+
+### 2. 兑换码规则 `/admin/redeem`
+
+| 配置项 | 作用 | 默认 / 范围 |
+|---|---|---|
+| `redeem.default_credits` | 新码默认额度 | 50（1~100000） |
+| `redeem.default_max_uses` | 新码默认可用次数 | 1（1~10000） |
+| `redeem.default_valid_days` | 新码默认有效天数，0=长期 | 0（0~3650） |
+| `redeem.code_prefix` | 码前缀（只留字母数字，大写） | 空 |
+| `redeem.code_length` | 随机段长度 | 8（6~16） |
+| `redeem.per_user_limit` | 每人最多兑换几个码，0=不限 | 0（0~1000） |
+
+- 生成表单留空/传 0 时用规则默认值；`valid_days=-1` 表示用默认天数，`0` 表示长期有效；
+- 兑换校验顺序：码存在 → 未过期 → 未达使用上限 → 同一用户未用过该码（DB 唯一约束）→ 用户累计兑换数未超上限；
+  任一失败直接 400 + 可读原因，**不会出现扣一半的中间状态**；
+- 新增 `GET /api/redeem/rules`（公开）返回 `per_user_limit` 与提示文案，用户端充值面板展示；
+- 兑换码页新增「兑换记录」区块（码 / 用户 / 额度 / 时间），排查纠纷用。
+
+**边界**：规则只作用于**新建的码**和**兑换时的账号上限**，不会追溯修改已发出的码；已发出的码额度/有效期以生成时为准。

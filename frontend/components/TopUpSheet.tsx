@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import type { PackageInfo } from "@/lib/types";
 
@@ -20,6 +20,18 @@ export default function TopUpSheet({
   const [code, setCode] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
+  const [redeemHint, setRedeemHint] = useState<string>("");
+
+  // 兑换规则由运营在管理端配置（每人最多兑换几个码等），这里只展示提示
+  useEffect(() => {
+    let alive = true;
+    apiFetch<{ hint: string }>("/api/redeem/rules")
+      .then((d) => alive && setRedeemHint(d.hint || ""))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   async function handleBuy(packageId: string) {
     setBusy(packageId);
@@ -83,6 +95,7 @@ export default function TopUpSheet({
           <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="输入兑换码" />
           <button type="button" className="btn-secondary small" disabled={busy !== null || !code.trim()} onClick={handleRedeem}>兑换</button>
         </div>
+        {redeemHint && <p className="redeem-hint">{redeemHint}</p>}
         {message && <div className={isError ? "inline-error" : "inline-success"}>{message}</div>}
         <p className="muted-xs">开发/测试环境为模拟支付；正式上线需接入支付宝真实收款（见 DEPLOYMENT.md）。</p>
         <div className="package-list">

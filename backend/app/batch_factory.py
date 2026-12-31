@@ -16,7 +16,7 @@ import io
 import os
 import re
 
-from . import video_skills
+from . import dialog_rules, video_skills
 
 MAX_SCRIPTS = 100
 MAX_SCRIPT_LENGTH = 600
@@ -168,10 +168,14 @@ async def generate_scripts(payload: dict) -> dict:
         ]))
         sem = asyncio.Semaphore(3)
 
+        rule_suffix = dialog_rules.build_prompt_suffix()
+
         async def one(idx: int) -> str | None:
             async with sem:
-                # 通过轻微差异化提示，让同批多条角度不同
-                prompt = f"{user_input}（请从第 {idx + 1} 个不同角度写一条口播文案，不重复）"
+                # 通过轻微差异化提示，让同批多条角度不同；同时带上运营配置的对话规则
+                prompt = (
+                    f"{user_input}（请从第 {idx + 1} 个不同角度写一条口播文案，不重复）\n\n{rule_suffix}"
+                )
                 res = await video_skills.expand_with_skill(skill_id, prompt)
                 return res["script"] if res.get("expanded") else None
 
@@ -179,12 +183,14 @@ async def generate_scripts(payload: dict) -> dict:
         scripts = _dedupe([s.strip()[:MAX_SCRIPT_LENGTH] for s in raw if s])
         if not scripts:
             raise LLMUnavailable("AI 扩写调用失败或未返回有效文案；请检查 LLM 配置，或改用「模板组合」引擎")
+        scripts, rule_issues = _apply_dialog_rules(scripts)
         return {
             "scripts": scripts,
             "source": "llm_expand",
             "ai_generated": True,
             "count": len(scripts),
-            "notice": "文案由 LLM 真实扩写，请核对业务事实与合规用语后再排产。",
+            "rule_issues": rule_issues,
+            "notice": "文案由 LLM 真实扩写，已按运营配置的对话规则做长度/CTA/表述检查，请核对业务事实后再排产。",
         }
 
     scripts = generate_template_scripts(
@@ -196,12 +202,14 @@ async def generate_scripts(payload: dict) -> dict:
         skill_id=skill_id,
         exclude=payload.get("exclude"),
     )
+    scripts, rule_issues = _apply_dialog_rules(scripts)
     return {
         "scripts": scripts,
+        "rule_issues": rule_issues,
         "source": "template_combo",
         "ai_generated": False,
         "count": len(scripts),
-        "notice": "按获客/口播话术骨架组合生成，非 AI 生成；请核对真实业务信息，避免绝对化与功效承诺。",
+        "notice": "按获客/口播话术骨架组合生成，非 AI 生成；已按运营配置的对话规则校正长度与结尾号召，请核对真实业务信息，避免绝对化与功效承诺。",
     }
 
 
@@ -255,3 +263,18 @@ def parse_imported_scripts(raw: str) -> dict:
         "total": len(candidates),
         "unique": len(unique),
     }
+
+
+def _apply_dialog_rules(scripts: list[str]) -> tuple[list[str], list[str]]:
+    """
+    对生成的文案套用运营配置的「对话规则」：超长截断、缺 CTA 补齐、表述规范词提示。
+    只做业务话术规范化，不做内容安全判定（那个必须走专业审核服务）。
+    """
+    out: list[str] = []
+    issues: list[str] = []
+    for idx, text in enumerate(scripts):
+        result = dialog_rules.apply_to_script(text)
+        out.append(result["text"])
+        for issue in result["issues"]:
+            issues.append(f"第{idx + 1}条：{issue}")
+    return out, issues

@@ -159,6 +159,7 @@ class ScriptBatchResponse(BaseModel):
     ai_generated: bool          # 如实区分是否 AI 生成
     count: int
     notice: str
+    rule_issues: list[str] = Field(default_factory=list)  # 对话规则命中的提示（截断/补CTA/表述规范词）
 
 
 class ScriptImportRequest(BaseModel):

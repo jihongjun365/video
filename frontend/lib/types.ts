@@ -112,6 +112,8 @@ export type ScriptBatchResult = {
   ai_generated: boolean;
   count: number;
   notice: string;
+  /** 对话规则命中的提示：超长截断/补 CTA/表述规范词，需人工确认 */
+  rule_issues?: string[];
 };
 
 export type ScriptImportResult = {

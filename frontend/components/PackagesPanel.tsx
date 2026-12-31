@@ -17,11 +17,16 @@ export default function PackagesPanel({
   const [paying, setPaying] = useState<string | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
   const [redeemMsg, setRedeemMsg] = useState<string | null>(null);
+  const [redeemHint, setRedeemHint] = useState("");
 
   useEffect(() => {
     apiFetch("/api/packages")
       .then((data) => setPackages(data.packages || []))
       .catch(() => setPackages([]));
+    // 兑换规则（每人上限等）由运营在管理端配置，这里只做提示
+    apiFetch<{ hint: string }>("/api/redeem/rules")
+      .then((data) => setRedeemHint(data.hint || ""))
+      .catch(() => {});
   }, []);
 
   async function handleBuy(packageId: string) {
@@ -96,6 +101,7 @@ export default function PackagesPanel({
               兑换
             </button>
           </div>
+          {redeemHint && <p className="redeem-hint" style={{ marginTop: -6, marginBottom: 10 }}>{redeemHint}</p>}
           {redeemMsg && <p style={{ fontSize: 12, color: "var(--accent-2)", marginTop: -8, marginBottom: 10 }}>{redeemMsg}</p>}
 
           <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 10px" }}>

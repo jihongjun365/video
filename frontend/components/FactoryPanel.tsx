@@ -70,6 +70,7 @@ export default function FactoryPanel({
   const [scripts, setScripts] = useState<string[]>([]);
   const [sourceLabel, setSourceLabel] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [ruleIssues, setRuleIssues] = useState<string[]>([]);
 
   const [styleId, setStyleId] = useState("card_host");
   const [modeId, setModeId] = useState<string | undefined>(undefined);
@@ -141,6 +142,7 @@ export default function FactoryPanel({
       setScripts((prev) => [...prev, ...data.scripts].slice(0, 100));
       setSourceLabel(data.ai_generated ? "AI 扩写" : "模板组合（非AI）");
       setNotice(data.notice);
+      setRuleIssues(data.rule_issues ?? []);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -348,6 +350,17 @@ export default function FactoryPanel({
           </div>
         )}
         {notice && <p className="hint-line">{notice}</p>}
+        {ruleIssues.length > 0 && (
+          <div className="rule-issues">
+            <strong>对话规则提示（{ruleIssues.length} 条，请人工确认）</strong>
+            <ul>
+              {ruleIssues.slice(0, 8).map((issue, i) => (
+                <li key={i}>{issue}</li>
+              ))}
+            </ul>
+            {ruleIssues.length > 8 && <span className="muted-xs">… 其余 {ruleIssues.length - 8} 条略</span>}
+          </div>
+        )}
         {error && <div className="inline-error">{error}</div>}
       </section>
 

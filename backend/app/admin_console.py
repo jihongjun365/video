@@ -24,7 +24,7 @@ import time
 from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import auth, content_moderation, credit_rules, db, tts, creation_modes
+from . import auth, content_moderation, credit_rules, db, dialog_rules, redeem_rules, tts, creation_modes
 from .styles import list_styles
 
 admin_app = FastAPI(title="运营管理端", docs_url=None, redoc_url=None, openapi_url=None)
@@ -164,7 +164,7 @@ def _page(title: str, body: str, admin: dict | None = None, active: str = "") ->
     if admin:
         items = [("", "概览"), ("users", "用户"), ("orders", "订单"), ("tasks", "任务"),
                  ("channels", "渠道"), ("redeem", "兑换码"), ("credits", "积分规则"),
-                 ("system", "系统状态")]
+                 ("dialog", "对话规则"), ("system", "系统状态")]
         links = "".join(
             f'<a href="/admin/{path}" class="{"on" if active == path else ""}">{label}</a>'
             for path, label in items
@@ -484,6 +484,13 @@ def redeem_page(request: Request, created: str = Query(""), page: int = Query(1,
         return _redirect("/admin/login")
     offset = (page - 1) * PAGE_SIZE
     rows, total = db.admin_list_redemption_codes(PAGE_SIZE, offset)
+    rules = redeem_rules.get_rules()
+    records, records_total = db.list_redemption_records(20, 0)
+    record_rows = "".join(
+        f"<tr><td class='mono'>{e(r['code'])}</td><td>{e(r.get('email') or '-')}</td>"
+        f"<td>{e(r.get('credits') or 0)}</td><td>{fmt_time(r['redeemed_at'])}</td></tr>"
+        for r in records
+    ) or "<tr><td colspan='4' class='note'>还没有兑换记录</td></tr>"
     body_rows = "".join(
         f"<tr><td class='mono'>{e(c['code'])}</td><td>{e(c['credits'])}</td>"
         f"<td>{e(c['used_count'])}/{e(c['max_uses'])}</td>"
@@ -501,13 +508,40 @@ def redeem_page(request: Request, created: str = Query(""), page: int = Query(1,
 {created_note}
 <div class="card" style="margin-bottom:16px">
 <form class="inline" method="post" action="/admin/redeem">
-<input type="number" name="credits" value="50" min="1" placeholder="额度">
+<input type="number" name="credits" value="{e(rules['default_credits'])}" min="1" placeholder="额度">
 <input type="number" name="count" value="1" min="1" max="50" placeholder="生成数量">
-<input type="number" name="max_uses" value="1" min="1" placeholder="每码可用次数">
-<input type="text" name="prefix" placeholder="前缀(选填)" style="width:110px">
+<input type="number" name="max_uses" value="{e(rules['default_max_uses'])}" min="1" placeholder="每码可用次数">
+<input type="number" name="valid_days" value="{e(rules['default_valid_days'])}" min="0" max="3650" placeholder="有效天数">
+<input type="text" name="prefix" value="{e(rules['code_prefix'])}" placeholder="前缀" style="width:90px">
 <button class="primary" type="submit">生成兑换码</button></form>
-<div class="note" style="margin-top:10px">生成后可发给渠道/客服；用户在用户端「兑换码」处输入即可到账。</div>
+<div class="note" style="margin-top:10px">
+默认值来自下方「兑换规则」；有效天数填 0 表示长期有效。生成后发给渠道/客服，用户在用户端输入即可到账。
 </div>
+</div>
+
+<h2>兑换规则</h2>
+<div class="card" style="margin-bottom:16px">
+<form method="post" action="/admin/redeem/rules">
+<div class="row">
+  <label class="note">默认额度 <input type="number" name="default_credits" value="{e(rules['default_credits'])}" min="1" max="100000"></label>
+  <label class="note">默认可用次数 <input type="number" name="default_max_uses" value="{e(rules['default_max_uses'])}" min="1" max="10000"></label>
+  <label class="note">默认有效天数(0=长期) <input type="number" name="default_valid_days" value="{e(rules['default_valid_days'])}" min="0" max="3650"></label>
+</div>
+<div class="row">
+  <label class="note">码前缀 <input type="text" name="code_prefix" value="{e(rules['code_prefix'])}" style="width:100px"></label>
+  <label class="note">随机段长度(6-16) <input type="number" name="code_length" value="{e(rules['code_length'])}" min="6" max="16"></label>
+  <label class="note">每人最多兑换(0=不限) <input type="number" name="per_user_limit" value="{e(rules['per_user_limit'])}" min="0" max="1000"></label>
+  <button class="primary" type="submit">保存规则</button>
+</div>
+</form>
+<div class="note" style="margin-top:10px">
+规则只作用于新建的码与兑换时的账号上限，不会追溯修改已发出的码；改动立即生效。保存会记入审计。
+</div>
+</div>
+
+<h2>兑换记录</h2>
+<table><thead><tr><th>兑换码</th><th>用户</th><th>额度</th><th>兑换时间</th></tr></thead>
+<tbody>{record_rows}</tbody></table>
 <table><thead><tr><th>兑换码</th><th>额度</th><th>已用/上限</th><th>过期</th><th>创建时间</th></tr></thead>
 <tbody>{body_rows}</tbody></table>
 <div class="pager">第 {page}/{pages} 页</div>
@@ -518,26 +552,64 @@ def redeem_page(request: Request, created: str = Query(""), page: int = Query(1,
 @admin_app.post("/redeem")
 def create_redeem(
     request: Request,
-    credits: int = Form(50),
+    credits: int = Form(0),
     count: int = Form(1),
-    max_uses: int = Form(1),
+    max_uses: int = Form(0),
+    valid_days: int = Form(-1),
     prefix: str = Form(""),
 ):
-    if not _current_admin(request):
+    """
+    生成兑换码。表单留空/传 0 时使用「兑换规则」里的默认额度与次数，
+    valid_days=-1 表示用规则默认，0 表示长期有效。
+    """
+    admin = _current_admin(request)
+    if not admin:
         return _redirect("/admin/login")
+    rules = redeem_rules.get_rules()
     count = max(1, min(50, int(count)))
-    max_uses = max(1, int(max_uses))
-    credits = max(1, int(credits))
-    prefix = "".join(ch for ch in prefix.upper() if ch.isalnum())[:8]
+    credits = int(credits) if int(credits) > 0 else rules["default_credits"]
+    max_uses = int(max_uses) if int(max_uses) > 0 else rules["default_max_uses"]
+    days = rules["default_valid_days"] if int(valid_days) < 0 else max(0, int(valid_days))
+    prefix_clean = "".join(ch for ch in (prefix or rules["code_prefix"]).upper() if ch.isalnum())[:8]
+    length = rules["code_length"]
+    expires_at = redeem_rules.expires_at_from(days)
+
     codes = []
     for _ in range(count):
-        code = prefix + secrets.token_hex(4).upper()
+        code = prefix_clean + secrets.token_hex((length + 1) // 2).upper()[:length]
         try:
-            db.create_redemption_code(code, credits, max_uses)
+            db.create_redemption_code(code, credits, max_uses, expires_at)
             codes.append(code)
         except Exception as exc:  # 重复码等极端情况跳过，不中断整批
             print(f"[admin] 兑换码生成失败 {code}: {exc}", flush=True)
+    _audit(admin, "create_redeem_codes", f"{len(codes)}个",
+           f"额度{credits} 次数{max_uses} 有效{days or '长期'}天 码:{','.join(codes)[:120]}")
     return _redirect("/admin/redeem?created=" + ",".join(codes))
+
+
+@admin_app.post("/redeem/rules")
+def save_redeem_rules(
+    request: Request,
+    default_credits: int = Form(50),
+    default_max_uses: int = Form(1),
+    default_valid_days: int = Form(0),
+    code_prefix: str = Form(""),
+    code_length: int = Form(8),
+    per_user_limit: int = Form(0),
+):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    saved = redeem_rules.save_rules(
+        default_credits=default_credits,
+        default_max_uses=default_max_uses,
+        default_valid_days=default_valid_days,
+        code_prefix=code_prefix,
+        code_length=code_length,
+        per_user_limit=per_user_limit,
+    )
+    _audit(admin, "save_redeem_rules", "redeem.*", str(saved["rules"]))
+    return _redirect("/admin/redeem")
 
 
 @admin_app.get("/system", response_class=HTMLResponse)
@@ -586,6 +658,97 @@ def system_page(request: Request):
 </div>
 """
     return _page("系统状态", body, admin, "system")
+
+
+# ================= 对话规则（AI 文案生成） =================
+
+@admin_app.get("/dialog", response_class=HTMLResponse)
+def dialog_page(request: Request, saved: str = Query("")):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+
+    rules = dialog_rules.get_rules()
+    tone_opts = "".join(
+        f"<option value='{k}' {'selected' if rules['tone'] == k else ''}>{k} — {e(v)}</option>"
+        for k, v in dialog_rules.TONE_PRESETS.items()
+    )
+    platform_opts = "".join(
+        f"<option value='{k}' {'selected' if rules['platform'] == k else ''}>{k} — {e(v)}</option>"
+        for k, v in dialog_rules.PLATFORM_PRESETS.items()
+    )
+    preview = dialog_rules.apply_to_script("这是一条示例文案，用来演示规则会怎么处理生成的文案")
+    prompt_preview = dialog_rules.build_prompt_suffix()
+    saved_note = '<div class="ok">已保存，下一次生成文案立即生效</div>' if saved else ""
+
+    body = f"""
+<h1>对话规则</h1>
+<div class="sub">约束 AI 生成口播文案时遵守的话术规范（语气/平台/长度/CTA/表述规范）</div>
+{saved_note}
+<div class="card" style="margin-bottom:18px">
+<form method="post" action="/admin/dialog">
+<div class="row">
+  <label class="note">口播语气<select name="tone" style="max-width:420px">{tone_opts}</select></label>
+</div>
+<div class="row">
+  <label class="note">投放平台<select name="platform" style="max-width:480px">{platform_opts}</select></label>
+</div>
+<div class="row">
+  <label class="note">单条字数上限 <input type="number" name="max_chars" value="{e(rules['max_chars'])}" min="20" max="600"></label>
+  <label class="note">结尾行动号召 <input type="text" name="cta" value="{e(rules['cta'])}" placeholder="如：点击下方链接领取" style="width:220px"></label>
+</div>
+<div class="row">
+  <label class="note" style="flex:1">表述规范词（逗号分隔，命中只提示不自动删）
+  <input type="text" name="banned_phrases" value="{e(','.join(rules['banned_phrases']))}" placeholder="如：最便宜,绝对第一" style="width:100%"></label>
+</div>
+<div class="row">
+  <label class="note" style="flex:1">附加要求（原样拼进 prompt）
+  <input type="text" name="extra_instructions" value="{e(rules['extra_instructions'])}" placeholder="如：必须提到免费试用7天" style="width:100%"></label>
+</div>
+<button class="primary" type="submit">保存对话规则</button>
+</form>
+</div>
+
+<h2>会拼进 AI 提示词的内容</h2>
+<pre class="card note" style="white-space:pre-wrap">{e(prompt_preview)}</pre>
+
+<h2>规则处理示例</h2>
+<div class="card note">
+输入：{e('这是一条示例文案，用来演示规则会怎么处理生成的文案')}<br>
+输出：{e(preview['text'])}<br>
+提示：{e('；'.join(preview['issues']) if preview['issues'] else '无（符合规则）')}
+</div>
+
+<div class="note" style="margin-top:14px">
+<b>边界说明</b>：这里配置的是<b>业务话术规范</b>，不是内容安全审核。
+"表述规范词"用于规避广告法极限词、竞品名等业务风险；政治/色情/违法违规等内容仍必须由
+专业审核服务（阿里云内容安全 / 腾讯云天御）判定，系统不会用这份词表冒充审核结果。
+</div>
+"""
+    return _page("对话规则", body, admin, "dialog")
+
+
+@admin_app.post("/dialog")
+def save_dialog_rules(
+    request: Request,
+    tone: str = Form("professional"),
+    platform: str = Form("generic"),
+    max_chars: int = Form(100),
+    cta: str = Form(""),
+    banned_phrases: str = Form(""),
+    extra_instructions: str = Form(""),
+):
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    saved = dialog_rules.save_rules(
+        tone=tone, platform=platform, max_chars=max_chars, cta=cta,
+        banned_phrases=banned_phrases, extra_instructions=extra_instructions,
+    )
+    _audit(admin, "save_dialog_rules", "dialog.*",
+           f"tone={saved['tone']} platform={saved['platform']} max_chars={saved['max_chars']}")
+    return _redirect("/admin/dialog?saved=1")
+
 
 
 # ================= 积分规则 =================

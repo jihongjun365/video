@@ -616,6 +616,30 @@ def create_redemption_code(code: str, credits: int, max_uses: int = 1, expires_a
             raise ValueError("该兑换码已存在")
 
 
+def count_user_redemptions(user_id: str) -> int:
+    """该用户累计成功兑换过的码数量（用于"每人最多兑换几个码"的规则校验）"""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM redemption_records WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    return row["c"] if row else 0
+
+
+def list_redemption_records(limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+    """运营后台：兑换记录（谁在什么时候用了哪个码），便于排查纠纷"""
+    with get_conn() as conn:
+        total = conn.execute("SELECT COUNT(*) AS c FROM redemption_records").fetchone()["c"]
+        rows = conn.execute(
+            """SELECT r.code, r.redeemed_at, r.user_id, u.email, c.credits
+               FROM redemption_records r
+               LEFT JOIN users u ON u.id = r.user_id
+               LEFT JOIN redemption_codes c ON c.code = r.code
+               ORDER BY r.redeemed_at DESC LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+    return [dict(r) for r in rows], total
+
+
 def redeem_code(code: str, user_id: str) -> dict:
     """
     核销兑换码并发放额度。做了3层检查：码是否存在、是否过期、是否超过使用上限，
@@ -630,6 +654,17 @@ def redeem_code(code: str, user_id: str) -> dict:
             raise ValueError("兑换码已过期")
         if row["used_count"] >= row["max_uses"]:
             raise ValueError("兑换码已达使用上限")
+
+        # 兑换规则：每个账号最多可兑换多少个码（0 表示不限）
+        from . import redeem_rules
+
+        per_user_limit = redeem_rules.get_rules()["per_user_limit"]
+        if per_user_limit > 0:
+            used = conn.execute(
+                "SELECT COUNT(*) AS c FROM redemption_records WHERE user_id = ?", (user_id,)
+            ).fetchone()["c"]
+            if used >= per_user_limit:
+                raise ValueError(f"每个账号最多可兑换 {per_user_limit} 个兑换码，你已达到上限")
 
         try:
             conn.execute(

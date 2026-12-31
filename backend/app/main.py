@@ -35,7 +35,7 @@ from . import (
     batch_factory,
 )
 from .styles import list_styles, get_style
-from . import admin_console, credit_rules
+from . import admin_console, credit_rules, dialog_rules, redeem_rules
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -256,12 +256,33 @@ def get_creation_modes():
 
 @app.post("/api/redeem", response_model=RedeemResponse)
 def redeem(req: RedeemRequest, current_user: dict = Depends(get_current_user)):
+    """
+    核销兑换码。规则（每人上限/有效期/使用次数）全部在 db.redeem_code 里强制校验，
+    任一不满足直接 400 并给出可读原因，不会出现"扣了一半"的中间状态。
+    """
+    code = (req.code or "").strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="请输入兑换码")
     try:
-        result = db.redeem_code(req.code.strip().upper(), current_user["id"])
+        result = db.redeem_code(code, current_user["id"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     user = db.get_user_by_id(current_user["id"])
     return RedeemResponse(credits_added=result["credits"], total_credits=user["credits"])
+
+
+@app.get("/api/redeem/rules")
+def get_redeem_rules():
+    """公开的兑换规则摘要：前端据此提示「每人最多兑换 N 个」等信息"""
+    rules = redeem_rules.get_rules()
+    return {
+        "per_user_limit": rules["per_user_limit"],
+        "default_valid_days": rules["default_valid_days"],
+        "hint": (
+            f"每个账号最多可兑换 {rules['per_user_limit']} 个兑换码"
+            if rules["per_user_limit"] > 0 else "兑换码数量不限，每个码的有效期以发放时为准"
+        ),
+    }
 
 
 @app.get("/api/packages")
@@ -420,6 +441,8 @@ def get_system_status():
         "max_concurrent_renders": config.get_max_concurrent_renders(),
         "max_queued_tasks": config.get_max_queued_tasks(),
         "credit_rules": credit_rules.get_rules(),
+        "redeem_rules": redeem_rules.get_rules(),
+        "dialog_rules": dialog_rules.get_rules(),
     }
 
 
