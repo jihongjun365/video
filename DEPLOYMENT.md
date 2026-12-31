@@ -53,6 +53,35 @@ docker compose up -d --build
 
 启动时如果看到类似 `【生产环境配置检查未通过，拒绝启动】` 的报错，说明清单里"法律与资质"之外的安全配置项还没填对，按报错信息逐条修正即可。
 
+### 升级到最新代码后，所有 `/api/*` 都返回 500（后端容器没起来）
+
+如果前端能打开，但 `/api/system/status`、`/api/auth/register` 等**所有**接口都返回纯文本
+`Internal Server Error`，说明请求在 Next.js 反向代理处就失败了，后端容器并未正常提供服务。
+先在服务器上执行：
+
+```bash
+docker compose ps
+docker compose logs --tail=80 backend
+```
+
+**最常见的升级配置变更**：新版 `config.py` 在生产环境（`APP_ENV=production`）强制要求配置专业内容安全审核网关，
+没配会直接拒绝启动（这是刻意的安全红线，不是 bug）。按 `backend/.env.example` 补齐：
+
+```bash
+CONTENT_MODERATION_API_URL=https://你的审核网关/text_moderation
+CONTENT_MODERATION_API_KEY=你的网关密钥
+```
+
+如果当前只是**部署联调阶段、尚未正式上线**，可以暂时把 `backend/.env` 的 `APP_ENV` 改回 `development`
+（前端会明确提示「未启用专业内容审核」，**不可用于正式上线**），然后重建：
+
+```bash
+docker compose up -d --build --force-recreate
+```
+
+启动成功后 `docker compose logs backend` 会打印 `[startup] APP_ENV=... | moderation_professional=...` 一行，
+且 `curl http://127.0.0.1:8000/api/health` 应返回 `{"ok":true,"ai_disclosure":"AI生成"}`。
+
 ### 构建阶段 `pip install` 报 `Read timed out` 怎么办
 
 `backend/Dockerfile` 已针对**大陆部署**做了两件事：

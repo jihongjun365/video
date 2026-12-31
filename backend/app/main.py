@@ -48,6 +48,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 db.init_db()
 
+print(
+    f"[startup] APP_ENV={config.APP_ENV} | moderation_professional="
+    f"{content_moderation.is_professional_moderation_configured()} | "
+    f"http_tts={tts.is_http_tts_configured()} | "
+    f"ai_provider_code={ai_disclosure.get_provider_code()} | db={db.DB_PATH}",
+    flush=True,
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.get_cors_origins(),
