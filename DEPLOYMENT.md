@@ -542,3 +542,45 @@ ban_user / unban_user / refund_order / mark_order_paid / rerun_task / delete_tas
 - 兑换码页新增「兑换记录」区块（码 / 用户 / 额度 / 时间），排查纠纷用。
 
 **边界**：规则只作用于**新建的码**和**兑换时的账号上限**，不会追溯修改已发出的码；已发出的码额度/有效期以生成时为准。
+
+## 稳定性与安全加固（卡死任务 / 限速 / 成片签名）
+
+### 1. 卡死任务自愈（避免"所有人 429 + 用户额度不退"）
+
+渲染进程被杀死、容器重启、开发热重载都会让 `task_states` 残留 `pending/running` 行。
+旧逻辑下这些行永久计入 `active_task_count()`，导致**队列一直满**、新任务全部 429，且已扣积分不退。
+
+- 渲染期间 `pipeline._heartbeat()` 每 60 秒刷新一次 `task_states.updated_at`；
+- `db.active_task_count()` 只统计**心跳未超时**的任务；
+- `db.reap_stale_tasks()` 把超时任务标记 `failed`（原因："任务超时未完成…已自动清理并退还额度"）并**按 `generation_tasks.credits_used` 退款**（管理端重跑的任务为 0，不会误退）；
+- 触发时机：进程启动、每次 `/api/generate` 与 `/api/generate/batch` 提交前、管理端「系统状态 → 清理卡死任务并退款」（写审计 `reap_stale_tasks`）。
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `TASK_STALE_SECONDS` | 1800 | 多久无心跳算卡死，最小 120 |
+
+> 正常慢任务因为有心跳不会被误杀；判定与退款都带 `updated_at` 条件，重复执行不会重复退款。
+
+### 2. 登录 / 兑换限速（`app/security.py`）
+
+| 端点 | 阈值（默认） | 锁定 | 环境变量 |
+|---|---|---|---|
+| `POST /api/auth/login` | 10 分钟内失败 5 次 | 10 分钟（429 + `Retry-After`） | `LOGIN_MAX_ATTEMPTS` / `LOGIN_WINDOW_SECONDS` / `LOGIN_LOCKOUT_SECONDS` |
+| `POST /admin/login` | 同上 | 同上（表单页就地提示） | 同上 |
+| `POST /api/redeem` | 10 分钟内"码不存在" 10 次 | 10 分钟 | `REDEEM_MAX_ATTEMPTS` / `REDEEM_WINDOW_SECONDS` / `REDEEM_LOCKOUT_SECONDS` |
+
+- 只在失败时计数，登录/兑换成功后清零；锁定键是 `邮箱 + 客户端 IP`（取 `X-Forwarded-For` 首段）。
+- **如实说明**：计数在进程内存里，多 worker / 多机各算各的、重启清零。要抗分布式撞库请再上前置 WAF/网关限速或 Redis。
+
+### 3. 成片访问鉴权（`app/media_auth.py`）
+
+- `GET /api/tasks/{task_id}` 现在**必须登录**，且 `generation_tasks.user_id` 必须等于当前用户（`ADMIN_EMAILS` 白名单可查全部）；越权统一返回 `404 任务不存在`，不泄露任务是否存在。
+- `/storage/*` 由 `SignedStaticFiles` 接管：必须带 `?sig=<exp>.<hmac>`，签名为 HMAC-SHA256(`APP_SECRET_KEY`, `路径:过期时间`)，**绑定路径**，拿到 A 的签名也读不了 B；
+- 有效期默认 6 小时（`MEDIA_SIGN_TTL_SECONDS`），过期后重新请求 `/api/tasks/{id}` 或 `/api/history` 换新链接；
+- 无签名 / 伪造 / 过期一律 `403 {"detail":"链接无效或已过期…"}`；
+- 页面里 `<video>` 直接用签名 URL 播放，Range 请求不受影响（仍走 StaticFiles）。
+
+> **边界**：这是"时效链接"级保护，不是 DRM——拿到链接的人在过期前仍能分享/下载。
+> 按人鉴权、防盗链请接 CDN 签名或对象存储私有桶 + STS 临时凭证。
+> 另外：管理端表单目前**没有 CSRF token**（依赖 SameSite=Lax Cookie + 仅内网/白名单使用），
+> 若要把后台暴露到公网，建议补 CSRF token 或用反向代理做 mTLS/IP 白名单。

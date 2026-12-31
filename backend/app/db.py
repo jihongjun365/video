@@ -257,12 +257,93 @@ def get_task_state(task_id: str) -> dict | None:
     return data
 
 
-def active_task_count() -> int:
-    """当前 pending/running 的任务数，用于保护单机渲染并发"""
+def stale_task_seconds() -> int:
+    """任务多久没有心跳就算卡死（秒）。可用 TASK_STALE_SECONDS 调整，默认 30 分钟"""
+    try:
+        value = int(os.environ.get("TASK_STALE_SECONDS", "1800"))
+    except ValueError:
+        value = 1800
+    return max(120, value)
+
+
+def active_task_count(stale_seconds: int | None = None) -> int:
+    """
+    当前 pending/running 的任务数，用于保护单机渲染并发。
+
+    只统计**近期还有心跳**的任务：进程崩溃/被重启后残留的 pending 行不该永久占满队列，
+    否则所有人都会一直收到 429（这是真实踩过的坑：卡住的任务既拦住新提交，积分也不退）。
+    卡死任务的清理与退款见 reap_stale_tasks()。
+    """
+    cutoff = time.time() - (stale_seconds or stale_task_seconds())
     with get_conn() as conn:
         return conn.execute(
-            "SELECT COUNT(*) AS c FROM task_states WHERE status IN ('pending', 'running')"
+            "SELECT COUNT(*) AS c FROM task_states "
+            "WHERE status IN ('pending', 'running') AND updated_at >= ?",
+            (cutoff,),
         ).fetchone()["c"]
+
+
+def touch_task_state(task_id: str) -> None:
+    """渲染过程中的心跳：只刷新 updated_at，让等得久的正常任务不被误判为卡死"""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE task_states SET updated_at = ? WHERE task_id = ?", (time.time(), task_id)
+        )
+
+
+def count_stale_tasks(stale_seconds: int | None = None) -> int:
+    """卡死任务数（超过心跳时限仍是 pending/running），管理端展示用"""
+    cutoff = time.time() - (stale_seconds or stale_task_seconds())
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) AS c FROM task_states "
+            "WHERE status IN ('pending', 'running') AND updated_at < ?",
+            (cutoff,),
+        ).fetchone()["c"]
+
+
+def reap_stale_tasks(stale_seconds: int | None = None) -> dict:
+    """
+    把卡死的任务标记为 failed 并**按实际单价退款**，返回处理结果。
+
+    典型场景：渲染进程 OOM 被杀、容器重启、开发环境热重载——任务停在 pending/running，
+    用户既拿不到视频，额度也退不回来。这里做一次自愈：
+    - 只处理超过心跳时限的 pending/running；
+    - 退款金额取 generation_tasks.credits_used（管理端重跑的任务为 0，不会误退）；
+    - 用 SQL 的 updated_at 条件做二次确认，避免把刚心跳过的任务误杀。
+    """
+    cutoff = time.time() - (stale_seconds or stale_task_seconds())
+    reaped: list[str] = []
+    refunded = 0
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT s.task_id, g.user_id, COALESCE(g.credits_used, 1) AS credits_used
+               FROM task_states s LEFT JOIN generation_tasks g ON g.task_id = s.task_id
+               WHERE s.status IN ('pending', 'running') AND s.updated_at < ?""",
+            (cutoff,),
+        ).fetchall()
+        for row in rows:
+            cursor = conn.execute(
+                "UPDATE task_states SET status = 'failed', error = ?, updated_at = ? "
+                "WHERE task_id = ? AND status IN ('pending', 'running') AND updated_at < ?",
+                (
+                    "任务超时未完成（进程中断或长时间无响应），系统已自动清理并退还额度",
+                    time.time(),
+                    row["task_id"],
+                    cutoff,
+                ),
+            )
+            if cursor.rowcount == 0:      # 并发下已被别处更新，跳过退款
+                continue
+            credits_used = int(row["credits_used"] or 0)
+            if row["user_id"] and credits_used > 0:
+                conn.execute(
+                    "UPDATE users SET credits = credits + ? WHERE id = ?",
+                    (credits_used, row["user_id"]),
+                )
+                refunded += credits_used
+            reaped.append(row["task_id"])
+    return {"reaped": len(reaped), "refunded_credits": refunded, "task_ids": reaped}
 
 
 def get_user_usage_stats(user_id: str) -> dict:

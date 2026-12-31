@@ -7,6 +7,7 @@ P0 合规：两条渲染路径导出视频时均写入 AI 隐式标识元数据�
 P1 模式：创作模式通过注册表字段（accepts_portrait/accepts_scene_media）控制素材生效，
 主流程不写 `if mode_id == "xxx"` 特殊分支（见 AGENT_RULES.md 规则二）。
 """
+import asyncio
 import os
 import shutil
 import uuid
@@ -31,6 +32,19 @@ def get_task(task_id: str) -> dict | None:
     return db.get_task_state(task_id)
 
 
+async def _heartbeat(task_id: str, interval: float = 60.0) -> None:
+    """
+    渲染期间定期刷新 task_states.updated_at。
+    没有心跳的话，长时间渲染的任务会被 db.reap_stale_tasks() 当成卡死任务误杀。
+    """
+    try:
+        while True:
+            await asyncio.sleep(interval)
+            db.touch_task_state(task_id)
+    except asyncio.CancelledError:
+        return
+
+
 async def run_pipeline(
     task_id: str, text: str, style_id: str, voice: str | None = None,
     user_id: str | None = None, portrait_id: str | None = None,
@@ -48,6 +62,7 @@ async def run_pipeline(
     task_dir = os.path.join(STORAGE_DIR, task_id)
     os.makedirs(task_dir, exist_ok=True)
     db.update_task_state(task_id, status="running")
+    heartbeat = asyncio.create_task(_heartbeat(task_id))
 
     try:
         style = get_style(style_id)
@@ -70,8 +85,10 @@ async def run_pipeline(
                 scene_media_ids if allow_scene_media else None,
                 metadata,
             )
+        heartbeat.cancel()
 
     except Exception as e:
+        heartbeat.cancel()
         db.update_task_state(task_id, status="failed", error=str(e))
         if user_id and credits_used > 0:
             # 退实际扣掉的积分（运营可能把单价配成 >1，退 1 会让用户白亏）

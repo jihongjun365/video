@@ -35,7 +35,7 @@ from . import (
     batch_factory,
 )
 from .styles import list_styles, get_style
-from . import admin_console, credit_rules, dialog_rules, redeem_rules
+from . import admin_console, credit_rules, dialog_rules, media_auth, redeem_rules, security
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
 
@@ -52,6 +52,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 db.init_db()
 
+# 启动自愈：上次进程被杀死/容器重启会残留 pending/running 任务，既占满队列又让用户拿不回额度
+try:
+    _reaped = db.reap_stale_tasks()
+    if _reaped["reaped"]:
+        print(f"[startup] 清理卡死任务 {_reaped['reaped']} 个，退还积分 {_reaped['refunded_credits']}", flush=True)
+except Exception as _exc:  # 清理失败不能阻塞启动
+    print(f"[startup] 卡死任务清理失败（忽略）：{_exc}", flush=True)
+
 print(
     f"[startup] APP_ENV={config.APP_ENV} | moderation_professional="
     f"{content_moderation.is_professional_moderation_configured()} | "
@@ -67,7 +75,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.mount("/storage", StaticFiles(directory=pipeline.STORAGE_DIR), name="storage")
+class SignedStaticFiles(StaticFiles):
+    """
+    /storage 下的文件必须带有效签名（见 media_auth.py），否则 403。
+    之前这里是裸 StaticFiles：谁拿到 URL 谁就能下载别人的成片。
+    """
+
+    async def get_response(self, path: str, scope):
+        from urllib.parse import parse_qs
+
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        sig = (query.get("sig") or [None])[0]
+        if not media_auth.verify(path, sig):
+            from starlette.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "链接无效或已过期，请重新打开该视频（签名有效期默认 6 小时）"},
+            )
+        return await super().get_response(path, scope)
+
+
+app.mount("/storage", SignedStaticFiles(directory=pipeline.STORAGE_DIR), name="storage")
 
 # 运营管理端：独立的 Python 服务端渲染后台，与用户端前端完全分开（见 admin_console.py）
 admin_console.mount(app)
@@ -121,12 +150,23 @@ def register(req: RegisterRequest):
 
 
 @app.post("/api/auth/login", response_model=AuthResponse)
-def login(req: LoginRequest):
+def login(req: LoginRequest, request: Request):
+    """登录带失败限速：同一 IP/账号连续失败过多会被锁定一段时间（见 security.py）"""
+    limit_key = f"{req.email.strip().lower()}|{security.client_key(request, 'login')}"
+    retry_after = security.login_limiter.retry_after(limit_key)
+    if retry_after:
+        raise HTTPException(
+            status_code=429,
+            detail=f"登录失败次数过多，请 {retry_after} 秒后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
     user = db.get_user_by_email(req.email)
     if not user or not auth.verify_password(req.password, user["password_hash"]):
+        security.login_limiter.record_failure(limit_key)
         raise HTTPException(status_code=401, detail="邮箱或密码不正确")
     if db.is_user_banned(user):
         raise HTTPException(status_code=403, detail="账号已被封禁，如有疑问请联系客服")
+    security.login_limiter.reset(limit_key)
     token = auth.create_token(user["id"], user["email"])
     return AuthResponse(access_token=token, email=user["email"], credits=user["credits"])
 
@@ -255,7 +295,7 @@ def get_creation_modes():
 
 
 @app.post("/api/redeem", response_model=RedeemResponse)
-def redeem(req: RedeemRequest, current_user: dict = Depends(get_current_user)):
+def redeem(req: RedeemRequest, request: Request, current_user: dict = Depends(get_current_user)):
     """
     核销兑换码。规则（每人上限/有效期/使用次数）全部在 db.redeem_code 里强制校验，
     任一不满足直接 400 并给出可读原因，不会出现"扣了一半"的中间状态。
@@ -263,10 +303,24 @@ def redeem(req: RedeemRequest, current_user: dict = Depends(get_current_user)):
     code = (req.code or "").strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="请输入兑换码")
+
+    limit_key = security.client_key(request, "redeem")
+    retry_after = security.redeem_limiter.retry_after(limit_key)
+    if retry_after:
+        raise HTTPException(
+            status_code=429,
+            detail=f"尝试次数过多，请 {retry_after} 秒后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     try:
         result = db.redeem_code(code, current_user["id"])
     except ValueError as e:
+        # 只有"码不存在"这类输错才计数；已过期/已用完/自己已用过不算暴力破解
+        if "不存在" in str(e):
+            security.redeem_limiter.record_failure(limit_key)
         raise HTTPException(status_code=400, detail=str(e))
+    security.redeem_limiter.reset(limit_key)
     user = db.get_user_by_id(current_user["id"])
     return RedeemResponse(credits_added=result["credits"], total_credits=user["credits"])
 
@@ -467,6 +521,7 @@ async def generate(
         req.style_id, req.mode_id, req.template_id, req.model_fields_set
     )
     _validate_style_mode_template(style_id, mode_id, req.template_id)
+    db.reap_stale_tasks()   # 提交前自愈：卡死任务不该永久占用队列
     if db.active_task_count() >= config.get_max_queued_tasks():
         raise HTTPException(status_code=429, detail="当前生成队列已满，请稍后再试（避免单机渲染过载）")
 
@@ -504,6 +559,7 @@ async def generate_batch(
     )
     _validate_style_mode_template(style_id, mode_id, req.template_id)
     max_queued = config.get_max_queued_tasks()
+    db.reap_stale_tasks()
     if db.active_task_count() + len(req.texts) > max_queued:
         raise HTTPException(status_code=429, detail=f"当前排队任务过多（上限 {max_queued}），请分批提交")
 
@@ -552,16 +608,24 @@ async def generate_batch(
 
 
 @app.get("/api/tasks/{task_id}", response_model=TaskStatus)
-def get_task(task_id: str):
+def get_task(task_id: str, current_user: dict = Depends(get_current_user)):
+    """
+    任务状态 + 成片地址。必须登录，且只能查自己的任务（管理员可查全部）。
+    成片地址带时效签名，过期后需要重新请求本接口换新链接。
+    """
     task = pipeline.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     generation = db.get_generation_task(task_id) or {}
+    is_owner = generation.get("user_id") == current_user["id"]
+    if not is_owner and current_user["email"] not in ADMIN_EMAILS:
+        # 不区分"不存在"和"没权限"，避免被用来探测任务 ID
+        raise HTTPException(status_code=404, detail="任务不存在")
 
     video_url = None
     if task.get("status") == "done" and task.get("video_path"):
         rel_path = os.path.relpath(task["video_path"], pipeline.STORAGE_DIR)
-        video_url = f"/storage/{rel_path.replace(os.sep, '/')}"
+        video_url = media_auth.public_url(rel_path)
 
     return TaskStatus(
         task_id=task_id,
@@ -608,7 +672,7 @@ def get_history(limit: int = Query(20, ge=1, le=200), current_user: dict = Depen
         video_path = os.path.join(pipeline.STORAGE_DIR, t["task_id"], "output.mp4")
         video_url = None
         if os.path.exists(video_path):
-            video_url = f"/storage/{t['task_id']}/output.mp4"
+            video_url = media_auth.public_url(f"{t['task_id']}/output.mp4")
         results.append({
             "task_id": t["task_id"],
             "text": t["text"],

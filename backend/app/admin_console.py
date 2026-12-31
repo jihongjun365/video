@@ -24,7 +24,7 @@ import time
 from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import auth, content_moderation, credit_rules, db, dialog_rules, redeem_rules, tts, creation_modes
+from . import auth, content_moderation, credit_rules, db, dialog_rules, redeem_rules, security, tts, creation_modes
 from .styles import list_styles
 
 admin_app = FastAPI(title="运营管理端", docs_url=None, redoc_url=None, openapi_url=None)
@@ -220,13 +220,19 @@ def login_form(request: Request):
 @admin_app.post("/login")
 def login_submit(request: Request, email: str = Form(""), password: str = Form("")):
     email = email.strip().lower()
+    limit_key = f"admin:{email}|{security.client_key(request, 'login')}"
+    retry_after = security.login_limiter.retry_after(limit_key)
+    if retry_after:
+        return _login_page(f"登录失败次数过多，请 {retry_after} 秒后再试", email)
     user = db.get_user_by_email(email)
     if not user or not auth.verify_password(password, user["password_hash"]):
+        security.login_limiter.record_failure(limit_key)
         return _login_page("邮箱或密码不正确", email)
     if db.is_user_banned(user):
         return _login_page("该账号已被封禁，无法登录", email)
     if email not in _admin_emails():
         return _login_page("该账号不是管理员（邮箱不在 ADMIN_EMAILS 白名单中）", email)
+    security.login_limiter.reset(limit_key)
     token = auth.create_token(user["id"], user["email"])
     resp = _redirect("/admin/dashboard")
     forwarded = request.headers.get("x-forwarded-proto", request.url.scheme)
@@ -644,8 +650,27 @@ def system_page(request: Request):
         kv("APP_ENV", os.environ.get("APP_ENV", "development")),
         kv("管理员白名单", ", ".join(sorted(_admin_emails())) or "（空）"),
     ])
+    stale_count = db.count_stale_tasks()
+    stale_note = (
+        f'<div class="err" style="margin-bottom:12px">发现 {stale_count} 个卡死任务（超过 '
+        f'{db.stale_task_seconds() // 60} 分钟无心跳）。它们不会永久占满队列，但建议点下方按钮立即清理并退款。</div>'
+        if stale_count else
+        '<div class="ok" style="margin-bottom:12px">没有卡死任务</div>'
+    )
     body = f"""
 <h1>系统状态</h1><div class="sub">用于快速判断「为什么没声音 / 为什么审核不过 / 谁能进后台」</div>
+<h2>任务队列自愈</h2>
+{stale_note}
+<form class="inline" method="post" action="/admin/system/reap-tasks">
+  <button class="primary" type="submit">清理卡死任务并退款</button>
+  <span class="note">超时任务标记为失败，按实际扣除单价退回积分</span>
+</form>
+<div class="note" style="margin-top:8px">
+心跳时限 {db.stale_task_seconds() // 60} 分钟（环境变量 <code>TASK_STALE_SECONDS</code> 可调）；
+渲染中的任务每 60 秒写一次心跳，正常的慢任务不会被误杀。
+</div>
+
+<h2>TTS / 审核配置</h2>
 <table><tbody>{tts_rows}</tbody></table>
 
 <h2>最近运营操作（审计）</h2>
@@ -658,6 +683,18 @@ def system_page(request: Request):
 </div>
 """
     return _page("系统状态", body, admin, "system")
+
+
+@admin_app.post("/system/reap-tasks")
+def reap_tasks(request: Request):
+    """手动清理卡死任务并退款（启动时与每次提交前也会自动跑一次）"""
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    result = db.reap_stale_tasks()
+    _audit(admin, "reap_stale_tasks", f"{result['reaped']}个",
+           f"退还积分 {result['refunded_credits']}；任务 {','.join(result['task_ids'][:10])}")
+    return _redirect("/admin/system")
 
 
 # ================= 对话规则（AI 文案生成） =================
