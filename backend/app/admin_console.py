@@ -24,7 +24,7 @@ import time
 from fastapi import BackgroundTasks, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import auth, content_moderation, credit_rules, db, dialog_rules, redeem_rules, security, tts, creation_modes
+from . import auth, content_moderation, credit_rules, csrf, db, dialog_rules, redeem_rules, security, tts, creation_modes
 from .styles import list_styles
 
 admin_app = FastAPI(title="运营管理端", docs_url=None, redoc_url=None, openapi_url=None)
@@ -180,7 +180,7 @@ def _page(title: str, body: str, admin: dict | None = None, active: str = "") ->
 <div class="brand">运营管理<span>端</span></div>{nav}
 </div></div></header>
 <main><div class="wrap">{body}</div></main></body></html>"""
-    return HTMLResponse(page)
+    return HTMLResponse(csrf.inject_forms(page))
 
 
 def _login_page(error: str = "", email: str = "") -> HTMLResponse:
@@ -1144,6 +1144,10 @@ def export_channels(request: Request, days: int = Query(30, ge=1, le=365)):
         ["维度", "名称", "订单数", "已支付", "待支付", "退款", "收入(元)"],
         rows,
     )
+
+
+# CSRF：GET 页面下发 token，写请求校验（见 app/csrf.py）。只作用于管理端，不影响用户端 Bearer 鉴权
+admin_app.add_middleware(csrf.CsrfMiddleware)
 
 
 def mount(app) -> None:

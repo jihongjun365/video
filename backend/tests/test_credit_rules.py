@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from tests.admin_helper import CsrfTestClient, login_admin
+
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
@@ -35,11 +37,15 @@ class CreditRuleTests(unittest.TestCase):
         # 共享同一个 SQLite 库，其它用例可能留下排队任务，这里固定队列为空避免 429 干扰
         self.queue_patch = patch.object(db, "active_task_count", return_value=0)
         self.queue_patch.start()
-        self.client = TestClient(app)
-        self.client.post("/admin/login", data={"email": ADMIN_EMAIL, "password": PASSWORD}, follow_redirects=False)
+        # 单用户公平配额同理：共享库里其它用例留下的任务不该影响这里的断言
+        self.user_queue_patch = patch.object(db, "user_active_task_count", return_value=0)
+        self.user_queue_patch.start()
+        self.client = CsrfTestClient(app)
+        login_admin(self.client, ADMIN_EMAIL, PASSWORD)
 
     def tearDown(self):
         self.queue_patch.stop()
+        self.user_queue_patch.stop()
         for key in list(db.get_settings("credit.")):
             db.delete_setting(key)
         self.env.stop()
@@ -139,10 +145,13 @@ class CreditRuleTests(unittest.TestCase):
         self.assertEqual(db.get_user_by_id(self.user["id"])["credits"], 0)
 
     def test_set_balance_requires_login(self):
+        """未登录写操作必须被拒绝：现在会先被 CSRF 拦(403)，拿不到 token 也不会落库"""
         anon = TestClient(app)
         res = anon.post(f"/admin/users/{self.user['id']}/credits/set", data={"credits": "999"},
                         follow_redirects=False)
-        self.assertEqual(res.headers["location"], "/admin/login")
+        self.assertIn(res.status_code, (303, 403))
+        if res.status_code == 303:
+            self.assertEqual(res.headers["location"], "/admin/login")
         self.assertNotEqual(db.get_user_by_id(self.user["id"])["credits"], 999)
 
     # ---------------- 管理端配置页与对外暴露 ----------------

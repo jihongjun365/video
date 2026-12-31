@@ -48,8 +48,15 @@ async function proxy(req: NextRequest, ctx: { params: { path?: string[] } }): Pr
     const location = upstream.headers.get("location");
     // 后端返回的是绝对路径 /admin/xxx，经代理后依然是同一个前缀，直接透传
     if (location) respHeaders.set("location", location);
-    const setCookie = upstream.headers.get("set-cookie");
-    if (setCookie) respHeaders.set("set-cookie", setCookie);
+    // 可能有多条 Set-Cookie（例如 CSRF token + 登录 session），必须全部透传，
+    // 用 get("set-cookie") 只会拿到一条，会导致登录后 CSRF/会话 Cookie 丢一个。
+    const setCookies =
+      typeof (upstream.headers as any).getSetCookie === "function"
+        ? (upstream.headers as any).getSetCookie()
+        : [upstream.headers.get("set-cookie")].filter(Boolean);
+    for (const cookie of setCookies) {
+      respHeaders.append("set-cookie", cookie as string);
+    }
     return new NextResponse(payload, { status: upstream.status, headers: respHeaders });
   } catch (e: any) {
     const reason = e?.name === "TimeoutError" ? "连接超时" : "连接被拒绝或后端未启动";

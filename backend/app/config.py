@@ -97,3 +97,14 @@ def get_max_queued_tasks() -> int:
         return max(10, min(500, int(os.environ.get("MAX_QUEUED_TASKS", str(default)))))
     except ValueError:
         return default
+
+def get_max_active_tasks_per_user() -> int:
+    """
+    单个用户同时排队/渲染的任务上限（默认 10，与批量生成单次上限一致）。
+    目的是防止一个账号吃满全局队列；`MAX_ACTIVE_TASKS_PER_USER` 可调，最小 1。
+    """
+    try:
+        value = int(os.environ.get("MAX_ACTIVE_TASKS_PER_USER", "10"))
+    except ValueError:
+        value = 10
+    return max(1, value)

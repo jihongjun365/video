@@ -283,6 +283,21 @@ def active_task_count(stale_seconds: int | None = None) -> int:
         ).fetchone()["c"]
 
 
+def user_active_task_count(user_id: str, stale_seconds: int | None = None) -> int:
+    """
+    该用户名下仍在跑（有心跳）的任务数，用于**单用户公平配额**：
+    没有这个限制时，一个账号提交几十条就能把全局队列占满，其他用户全部 429。
+    """
+    cutoff = time.time() - (stale_seconds or stale_task_seconds())
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) AS c FROM task_states s "
+            "JOIN generation_tasks g ON g.task_id = s.task_id "
+            "WHERE g.user_id = ? AND s.status IN ('pending', 'running') AND s.updated_at >= ?",
+            (user_id, cutoff),
+        ).fetchone()["c"]
+
+
 def touch_task_state(task_id: str) -> None:
     """渲染过程中的心跳：只刷新 updated_at，让等得久的正常任务不被误判为卡死"""
     with get_conn() as conn:

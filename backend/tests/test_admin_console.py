@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from tests.admin_helper import CsrfTestClient, login_admin
+
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
@@ -30,7 +32,7 @@ class AdminConsoleTests(unittest.TestCase):
                 db.create_user(email, auth.hash_password(PASSWORD))
 
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = CsrfTestClient(app)
         self.env = patch.dict(os.environ, {"ADMIN_EMAILS": ADMIN_EMAIL}, clear=False)
         self.env.start()
 

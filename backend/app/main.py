@@ -494,6 +494,7 @@ def get_system_status():
         "ai_provider_code": ai_disclosure.get_provider_code(),
         "max_concurrent_renders": config.get_max_concurrent_renders(),
         "max_queued_tasks": config.get_max_queued_tasks(),
+        "max_active_tasks_per_user": config.get_max_active_tasks_per_user(),
         "credit_rules": credit_rules.get_rules(),
         "redeem_rules": redeem_rules.get_rules(),
         "dialog_rules": dialog_rules.get_rules(),
@@ -505,6 +506,24 @@ def get_usage(current_user: dict = Depends(get_current_user)):
     stats = db.get_user_usage_stats(current_user["id"])
     return UserUsageStats(**stats, credits=current_user["credits"])
 
+
+def _ensure_user_quota(user_id: str, incoming: int) -> None:
+    """
+    单用户公平配额：防止一个账号把全局队列吃满、其他人全部 429。
+    默认上限 10（=批量生成单次上限），可用 MAX_ACTIVE_TASKS_PER_USER 调整。
+    报错会告诉用户"还能再提交几条"，便于前端引导等待而不是盲目重试。
+    """
+    cap = config.get_max_active_tasks_per_user()
+    active = db.user_active_task_count(user_id)
+    if active + incoming > cap:
+        remaining = max(0, cap - active)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"你同时排队的任务已达上限（{cap} 条，每个账号独立计算）。"
+                f"当前可再提交 {remaining} 条，请等前面的生成完成后再提交。"
+            ),
+        )
 
 @app.post("/api/generate", response_model=GenerateResponse)
 async def generate(
@@ -524,6 +543,7 @@ async def generate(
     db.reap_stale_tasks()   # 提交前自愈：卡死任务不该永久占用队列
     if db.active_task_count() >= config.get_max_queued_tasks():
         raise HTTPException(status_code=429, detail="当前生成队列已满，请稍后再试（避免单机渲染过载）")
+    _ensure_user_quota(current_user["id"], 1)
 
     await _moderate_or_raise(req.text)
 
@@ -562,6 +582,7 @@ async def generate_batch(
     db.reap_stale_tasks()
     if db.active_task_count() + len(req.texts) > max_queued:
         raise HTTPException(status_code=429, detail=f"当前排队任务过多（上限 {max_queued}），请分批提交")
+    _ensure_user_quota(current_user["id"], len(req.texts))
 
     accepted: list[tuple[int, str]] = []
     rejected: list[dict] = []

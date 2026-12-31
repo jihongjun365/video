@@ -584,3 +584,28 @@ ban_user / unban_user / refund_order / mark_order_paid / rerun_task / delete_tas
 > 按人鉴权、防盗链请接 CDN 签名或对象存储私有桶 + STS 临时凭证。
 > 另外：管理端表单目前**没有 CSRF token**（依赖 SameSite=Lax Cookie + 仅内网/白名单使用），
 > 若要把后台暴露到公网，建议补 CSRF token 或用反向代理做 mTLS/IP 白名单。
+
+## 管理端 CSRF 与单用户队列配额
+
+### 1. CSRF 防护（`app/csrf.py`）
+
+- 任意 GET 页面响应时下发 `admin_csrf` Cookie（HttpOnly + SameSite=Lax），并把同名 token 注入页面里**所有** `<form method="post">` 的隐藏字段（`csrf`）；
+- 所有写请求（登录、退出、积分、兑换码、对话规则、封禁、退款、重跑、删除…）都要校验「表单 token == Cookie token」，不一致返回 `403` 且**不执行任何写操作**；
+- 也支持 `X-CSRF-Token` 请求头，方便脚本化调用；
+- 表单过期时刷新页面即可拿到新 token，不会卡死。
+
+**部署注意**：如果后台挂在自建反向代理后，请确保代理**透传全部 `Set-Cookie` 响应头**（项目自带的 Next 代理已改为 `getSetCookie()` 全量透传）。
+私钥沿用 `APP_SECRET_KEY`，生产环境必须换成真实随机值（启动检查会拒绝占位符）。
+
+### 2. 单用户队列配额
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `MAX_ACTIVE_TASKS_PER_USER` | 10 | 单个账号同时排队/渲染的任务上限（含批量提交的条数），最小 1 |
+
+- 校验顺序：卡死任务自愈 → 全局队列上限（`MAX_QUEUED_TASKS`）→ **单用户配额**；
+- 超限返回 429，信息形如「你同时排队的任务已达上限（10 条，每个账号独立计算）。当前可再提交 3 条…」；
+- 只统计**有心跳**的任务，卡死任务既不影响全局队列也不占用个人配额；
+- `/api/system/status` 暴露 `max_active_tasks_per_user` 便于排查。
+
+> **建议**：商用多租户可把配额做成按套餐/租户配置（当前是全局环境变量），并把限速/配额放到网关层统一做。

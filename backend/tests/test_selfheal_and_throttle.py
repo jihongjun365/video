@@ -14,6 +14,8 @@ import uuid
 
 from fastapi.testclient import TestClient
 
+from tests.admin_helper import CsrfTestClient, login_admin
+
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
@@ -108,9 +110,8 @@ class SelfHealTests(unittest.TestCase):
         os.environ["ADMIN_EMAILS"] = ADMIN_EMAIL
         admin = (db.get_user_by_email(ADMIN_EMAIL)
                  or db.create_user(ADMIN_EMAIL, auth.hash_password(PASSWORD)))
-        client = TestClient(app)
-        client.post("/admin/login", data={"email": ADMIN_EMAIL, "password": PASSWORD},
-                    follow_redirects=False)
+        client = CsrfTestClient(app)
+        login_admin(client, ADMIN_EMAIL, PASSWORD)
         page = client.get("/admin/system")
         self.assertEqual(page.status_code, 200)
         self.assertIn("任务队列自愈", page.text)
@@ -123,7 +124,7 @@ class SelfHealTests(unittest.TestCase):
 class ThrottleTests(unittest.TestCase):
     def setUp(self):
         db.init_db()
-        self.client = TestClient(app)
+        self.client = CsrfTestClient(app)
         security.login_limiter.clear_all()
         security.redeem_limiter.clear_all()
         for key in list(db.get_settings("redeem.")) + list(db.get_settings("dialog.")):

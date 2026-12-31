@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from tests.admin_helper import CsrfTestClient, login_admin
+
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
@@ -39,9 +41,8 @@ class AdminOpsTests(unittest.TestCase):
         _make_user(ADMIN_EMAIL)
         self.user = _make_user(USER_EMAIL)
         db.set_user_banned(self.user["id"], False)
-        self.client = TestClient(app)
-        self.client.post("/admin/login", data={"email": ADMIN_EMAIL, "password": PASSWORD},
-                         follow_redirects=False)
+        self.client = CsrfTestClient(app)
+        login_admin(self.client, ADMIN_EMAIL, PASSWORD)
 
     def tearDown(self):
         self.env.stop()
@@ -123,9 +124,8 @@ class AdminOpsTests(unittest.TestCase):
 
     def test_banned_admin_cannot_enter_console(self):
         db.set_user_banned(_make_user(ADMIN_EMAIL)["id"], True)
-        client = TestClient(app)
-        res = client.post("/admin/login", data={"email": ADMIN_EMAIL, "password": PASSWORD},
-                          follow_redirects=False)
+        client = CsrfTestClient(app)
+        res = login_admin(client, ADMIN_EMAIL, PASSWORD)
         self.assertEqual(res.status_code, 200)
         self.assertIn("已被封禁", res.text)
         db.set_user_banned(_make_user(ADMIN_EMAIL)["id"], False)
@@ -161,9 +161,14 @@ class AdminOpsTests(unittest.TestCase):
         self.assertIsNotNone(db.get_task_state(task_id))
 
     def test_rerun_requires_login(self):
+        """未登录写操作被拒绝：未带 CSRF token 时直接 403，绝不会真的重跑"""
+        task_id = self._make_task()
         anon = TestClient(app)
-        res = anon.post(f"/admin/tasks/{self._make_task()}/rerun", follow_redirects=False)
-        self.assertEqual(res.headers["location"], "/admin/login")
+        res = anon.post(f"/admin/tasks/{task_id}/rerun", follow_redirects=False)
+        self.assertIn(res.status_code, (303, 403))
+        if res.status_code == 303:
+            self.assertEqual(res.headers["location"], "/admin/login")
+        self.assertEqual(db.get_task_state(task_id)["status"], "failed")
 
     # ---------------- 渠道统计 ----------------
 

@@ -15,6 +15,8 @@ import uuid
 
 from fastapi.testclient import TestClient
 
+from tests.admin_helper import CsrfTestClient, login_admin
+
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
@@ -44,9 +46,8 @@ class _Base(unittest.TestCase):
         self.user = (db.get_user_by_email(USER_EMAIL)
                      or db.create_user(USER_EMAIL, auth.hash_password(PASSWORD)))
         db.admin_set_credits(self.user["id"], 0)          # 余额归零，方便断言精确到账
-        self.client = TestClient(app)
-        self.client.post("/admin/login", data={"email": ADMIN_EMAIL, "password": PASSWORD},
-                         follow_redirects=False)
+        self.client = CsrfTestClient(app)
+        login_admin(self.client, ADMIN_EMAIL, PASSWORD)
 
     def tearDown(self):
         for key in REDEEM_KEYS + DIALOG_KEYS:
