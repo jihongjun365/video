@@ -59,7 +59,7 @@ export default function ExtractPanel({ onExtracted }: { onExtracted: (caption: s
         {loading ? "提取中..." : "提取文案"}
       </button>
 
-      {error && <p style={{ color: "#ff7b72", fontSize: 13, marginTop: 8 }}>{error}</p>}
+      {error && <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 8 }}>{error}</p>}
 
       {result && (
         <div style={{ marginTop: 10 }}>
@@ -67,11 +67,11 @@ export default function ExtractPanel({ onExtracted }: { onExtracted: (caption: s
             已提取（{result.platform}）：{result.caption}
           </p>
           {result.structure && (
-            <div style={{ fontSize: 12, color: "var(--muted)", background: "#0e141b", borderRadius: 10, padding: 10, marginTop: 8 }}>
+            <div style={{ fontSize: 12, color: "var(--muted)", background: "var(--input-bg)", borderRadius: 10, padding: 10, marginTop: 8 }}>
               <div>开场钩子：{result.structure.hook || "（未识别）"}</div>
               {result.structure.points.length > 0 && <div>要点：{result.structure.points.join(" / ")}</div>}
               {result.structure.cta && <div>行动号召：{result.structure.cta}</div>}
-              <div style={{ marginTop: 6, color: "#f5c542" }}>{result.structure.originality_notice}</div>
+              <div style={{ marginTop: 6, color: "var(--accent-2)" }}>{result.structure.originality_notice}</div>
             </div>
           )}
           <button

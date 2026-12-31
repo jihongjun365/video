@@ -660,9 +660,13 @@ ADMIN_ROLES="boss@x.com:owner,cs@x.com:ops,intern@x.com:viewer"
 
 ### 6. 用户端背景色主题
 
-- 四套深色预设：墨黑（默认）/ 石墨 / 午夜蓝 / 深林绿，只覆盖 `--bg/--card/--card-2/--line/--muted` 等 CSS 变量，品牌琥珀色不变；
+- 五套预设：墨黑（默认）/ 石墨 / 午夜蓝 / 深林绿 + **羊皮色**（浅色），只覆盖 CSS 变量；
+- **羊皮色（parchment）**：`--bg #f4e9d3 / --card #fbf4e3` 暖纸底 + `--text #2a2216` 深墨字（对比度 13:1）；
+  金色压深为 `--accent #c9961f`（金底配深墨字 6.3:1）、链接 `--accent-2 #8a5f08`（浅底 4.7:1），并切 `color-scheme: light`；
+- 为了让浅色主题不"脏"，把原先硬编码的颜色统一收进变量：`--input-bg`（输入框/分段控件）、`--danger/-danger-ink`、`--teal/-teal-ink`、`--script-ink`、`--pill-bg/-pill-border`、`--accent-2`、`--accent-gradient`、`--backdrop`、`--shadow`；组件里已无写死的深色值；
+- 关键文字对比度自检：正文 13.0:1、次要 5.4:1、链接 4.7:1、主按钮 6.3:1、危险色 5.4:1（均 ≥ WCAG AA 4.5:1）；
 - 选择写 `localStorage["video-theme"]`，`app/layout.tsx` 的首屏脚本在 hydration 前恢复，避免闪一下默认色；
-- 浅色主题未做：页面里仍有少量硬编码深色描边/遮罩，直接翻白有对比度风险，需要单独适配一版。
+- 运营后台（Python 服务端渲染）仍固定深色 + 琥珀色，不跟随用户端主题：它是运营内部界面，配色按「跟用户端深色版一致」的约定执行。
 
 ### 7. 限速接 Redis
 

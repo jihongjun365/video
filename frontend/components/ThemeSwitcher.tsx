@@ -5,19 +5,22 @@ import { useEffect, useState } from "react";
 /**
  * 用户端背景色主题切换。
  *
- * - 4 套**深色系**预设（默认墨黑 / 石墨 / 午夜蓝 / 深林绿），只改 CSS 变量，品牌琥珀色保持不变；
+ * - 4 套深色预设（墨黑 / 石墨 / 午夜蓝 / 深林绿）+ 1 套浅色「羊皮色」，只改 CSS 变量；
+ *   浅色主题把品牌琥珀压深一档、正文换深墨色，保证对比度（不是简单反色）；
  * - 选择存在 localStorage（键 video-theme），刷新后保持；换设备不影响别人的设置；
  * - 首屏用内联脚本（见 app/layout.tsx 的 ThemeBootScript）在 hydration 前把 data-theme 写上去，
  *   避免"先闪一下默认色再切换"。
  *
- * 为什么不做浅色主题：页面里不少组件还带硬编码的深色描边/半透明遮罩，直接翻白会有对比度风险；
- * 先把背景色换色这块做扎实，浅色主题后续单独做一版完整适配。
+ * 浅色主题的适配方式：把原先硬编码的颜色（输入框 #0e141b、危险色 #ff7b72、
+ * 遮罩/阴影 rgba(0,0,0,.x) 等）统一收进 CSS 变量（--input-bg / --danger / --backdrop ...），
+ * 由主题整体覆盖，因此组件里不再出现写死的深色。
  */
 export const THEMES = [
   { id: "ink", label: "墨黑", swatch: "#0b0f14" },
   { id: "graphite", label: "石墨", swatch: "#16181d" },
   { id: "midnight", label: "午夜蓝", swatch: "#0a1020" },
   { id: "forest", label: "深林绿", swatch: "#0b1512" },
+  { id: "parchment", label: "羊皮色", swatch: "#f4e9d3" },
 ] as const;
 
 export type ThemeId = (typeof THEMES)[number]["id"];

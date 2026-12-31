@@ -57,7 +57,7 @@ export default function AuthPanel({
           border: "1px solid var(--line)", background: "var(--card)", color: "var(--text)",
         }}
       />
-      {error && <p style={{ color: "#ff7b72", fontSize: 13 }}>{error}</p>}
+      {error && <p style={{ color: "var(--danger)", fontSize: 13 }}>{error}</p>}
       <button className="primary" disabled={loading || !email || !password} onClick={handleSubmit}>
         {loading ? "处理中..." : mode === "login" ? "登录" : "注册"}
       </button>

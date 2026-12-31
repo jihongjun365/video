@@ -87,7 +87,7 @@ export default function HistoryPanel({ token }: { token: string }) {
                 <button
                   type="button"
                   className="link-btn danger"
-                  style={{ fontSize: 12, color: "#e5484d", background: "none", border: "none", cursor: "pointer", padding: 0 }}
+                  style={{ fontSize: 12, color: "var(--danger)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
                   disabled={deleting === item.task_id}
                   onClick={() => handleDelete(item)}
                 >

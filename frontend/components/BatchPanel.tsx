@@ -108,13 +108,13 @@ export default function BatchPanel({
           >
             {submitting ? "提交中..." : "批量提交生成"}
           </button>
-          {error && <p style={{ color: "#ff7b72", fontSize: 13, marginTop: 8 }}>{error}</p>}
+          {error && <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 8 }}>{error}</p>}
           {summary && (
             <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 10, lineHeight: 1.6 }}>
               已创建 {summary.task_ids.length} 个任务（消耗 {summary.credits_used} 次额度），
               已完成 {doneCount}/{summary.task_ids.length}；成片请到「生成历史」查看下载。
               {summary.rejected.length > 0 && (
-                <div style={{ color: "#ff7b72", marginTop: 4 }}>
+                <div style={{ color: "var(--danger)", marginTop: 4 }}>
                   未通过 {summary.rejected.length} 条：
                   {summary.rejected.map((r) => `第${r.index + 1}条(${r.reason})`).join("、")}
                 </div>

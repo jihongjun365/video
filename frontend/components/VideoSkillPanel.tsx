@@ -113,7 +113,7 @@ export default function VideoSkillPanel({
           <p style={{ fontSize: 13, color: "var(--muted)", margin: "0 0 6px" }}>
             {preview.expanded ? "AI已为你扩写好文案，可以直接使用：" : "【未启用AI扩写】当前只是把你的输入原样返回，建议把文案补充完整后再继续："}
           </p>
-          <div style={{ background: "#0e141b", borderRadius: 10, padding: 12, fontSize: 13, marginBottom: 10 }}>
+          <div style={{ background: "var(--input-bg)", borderRadius: 10, padding: 12, fontSize: 13, marginBottom: 10 }}>
             {preview.script}
           </div>
           <button className="primary" style={{ padding: 10 }} onClick={handleConfirm}>
