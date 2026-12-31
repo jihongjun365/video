@@ -99,6 +99,18 @@ try:
 except Exception as _exc:  # 清理失败不能阻塞启动
     print(f"[startup] 卡死任务清理失败（忽略）：{_exc}", flush=True)
 
+# 启动时按保留期清理历史失败记录：只删 failed（没有任何产物），成功任务不动
+try:
+    _pruned = db.prune_history(days=config.get_history_retention_days())
+    if _pruned["task_rows"]:
+        print(
+            f"[startup] 清理 {config.get_history_retention_days()} 天前的失败任务 "
+            f"{_pruned['task_rows']} 行（含历史记录 {_pruned['generation_rows']} 行）",
+            flush=True,
+        )
+except Exception as _exc:  # 清理失败不能阻塞启动
+    print(f"[startup] 历史记录清理失败（忽略）：{_exc}", flush=True)
+
 print(
     f"[startup] APP_ENV={config.APP_ENV} | moderation_professional="
     f"{content_moderation.is_professional_moderation_configured()} | "

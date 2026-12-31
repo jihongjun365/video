@@ -111,6 +111,21 @@ def get_max_queued_tasks() -> int:
     except ValueError:
         return default
 
+def get_history_retention_days() -> int:
+    """
+    失败任务记录的保留天数（默认 30，`HISTORY_RETENTION_DAYS` 可调，最小 1，0 表示不清理）。
+
+    为什么要留这个旋钮：task_states/generation_tasks 只增不减，跑久了单机 SQLite 会被
+    历史失败行撑大（作者沙盒里 1299 行有 1253 行是测试残留的 failed），
+    列表查询和计数都会变慢。成功任务不在此列 —— 它们带着成片文件，是用户的历史资产。
+    """
+    try:
+        value = int(os.environ.get("HISTORY_RETENTION_DAYS", "30"))
+    except ValueError:
+        value = 30
+    return max(0, value)
+
+
 def get_max_active_tasks_per_user() -> int:
     """
     单个用户同时排队/渲染的任务上限（默认 10，与批量生成单次上限一致）。

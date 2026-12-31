@@ -122,6 +122,17 @@ def init_db() -> None:
                 created_at REAL NOT NULL
             )
         """)
+        # 索引：history 列表按 (user_id, created_at) 查，队列计数/自愈按 (status, updated_at) 查。
+        # 没有这两个索引时 SQLite 会 SCAN 全表 + 建临时 B 树排序，行数一多就是肉眼可见的慢。
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_generation_tasks_user_created "
+            "ON generation_tasks(user_id, created_at DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_states_status_updated "
+            "ON task_states(status, updated_at)"
+        )
+
         # 兼容已有数据库：按需补充新列
         existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(generation_tasks)").fetchall()}
         for col, col_def in (("mode_id", "TEXT"), ("template_id", "TEXT"), ("credits_used", "INTEGER DEFAULT 1")):
@@ -274,6 +285,44 @@ def stale_task_seconds() -> int:
     except ValueError:
         value = 1800
     return max(120, value)
+
+
+def prune_history(days: int = 30, dry_run: bool = False) -> dict:
+    """
+    清理超过保留期的**失败**任务记录（成功任务不动：它们带着成片，是用户的历史资产）。
+
+    只删 failed 是刻意的：失败行没有任何产物，用户点进去也只会看到一条报错；
+    而它们会一直堆在 task_states 里拖慢列表查询、队列计数和自愈扫描。
+    同一 task_id 的 generation_tasks 行一并删除（否则历史列表会留下"有记录无状态"的空条目）。
+
+    返回 {"cutoff", "task_rows", "generation_rows", "dry_run"}；dry_run=True 时只统计不删。
+    """
+    if days <= 0:
+        return {"cutoff": None, "task_rows": 0, "generation_rows": 0, "dry_run": dry_run}
+    cutoff = time.time() - days * 86400
+    with get_conn() as conn:
+        stale_ids = [
+            r["task_id"]
+            for r in conn.execute(
+                "SELECT task_id FROM task_states WHERE status = 'failed' AND updated_at < ?",
+                (cutoff,),
+            ).fetchall()
+        ]
+        if not stale_ids or dry_run:
+            return {"cutoff": cutoff, "task_rows": len(stale_ids), "generation_rows": 0, "dry_run": dry_run}
+
+        # 分批删，避免一条 SQL 里塞几千个占位符撞上 SQLite 的参数上限
+        task_rows = generation_rows = 0
+        for start in range(0, len(stale_ids), 500):
+            chunk = stale_ids[start:start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            task_rows += conn.execute(
+                f"DELETE FROM task_states WHERE task_id IN ({placeholders})", chunk
+            ).rowcount
+            generation_rows += conn.execute(
+                f"DELETE FROM generation_tasks WHERE task_id IN ({placeholders})", chunk
+            ).rowcount
+    return {"cutoff": cutoff, "task_rows": task_rows, "generation_rows": generation_rows, "dry_run": dry_run}
 
 
 def has_active_task_for_source(source_id: str) -> bool:

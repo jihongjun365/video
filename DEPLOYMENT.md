@@ -928,3 +928,44 @@ FFmpeg 退出码为 0 不代表字幕真烧上了，所以不看退出码看像�
 - 上传的源片落在 `backend/storage/talking_head/<source_id>/`，成片落在 `backend/storage/<task_id>/output.mp4`。
   源片**不会**随任务删除自动清理（用户可能想用同一条原片换档位重剪），磁盘紧张时按目录年龄手动清理即可，例如：
   `find backend/storage/talking_head -maxdepth 1 -mtime +7 -mindepth 1 -type d -exec rm -rf {} +`
+
+## 历史记录保留策略与查询索引（跑久了才会疼的两件事）
+
+### 1. 失败任务记录会自动清理（`HISTORY_RETENTION_DAYS`，默认 30 天）
+
+`task_states` / `generation_tasks` 只增不减。**成功任务不删**（带着成片，是用户的历史资产），
+但**失败任务没有任何产物**，只会一直拖慢历史列表、队列计数和心跳自愈扫描。
+作者沙盒里 1299 行任务记录中有 1253 行是测试残留的 `failed` —— 真实部署跑一年也是这个量级。
+
+服务启动时按下面的策略自动清理一次：
+
+| 状态 | 超过保留期 | 处理 |
+|---|---|---|
+| `failed` | 是 | 删除状态行 + 对应的历史记录行 |
+| `failed` | 否 | 保留（用户可能还在看报错原因） |
+| `done` | 任意 | **永远不删**（成片文件是用户资产） |
+| `pending` / `running` | — | 不碰（由 `reap_stale_tasks()` 心跳自愈负责） |
+
+手动执行（一般不需要）：
+
+```bash
+docker compose exec backend python -m app.prune_history --days 30 --dry-run   # 先看会删多少
+docker compose exec backend python -m app.prune_history --days 30             # 真的删
+```
+
+`HISTORY_RETENTION_DAYS=0` 表示完全不清理（想自己用外部任务做归档时用）。
+
+### 2. 加了两个索引（`init_db()` 里 `CREATE INDEX IF NOT EXISTS`，老库自动补上）
+
+| 索引 | 服务的查询 | 之前 | 现在 |
+|---|---|---|---|
+| `idx_generation_tasks_user_created (user_id, created_at DESC)` | `/api/history` | `SCAN g` + 临时 B 树排序 | `SEARCH g USING INDEX`，排序消失 |
+| `idx_task_states_status_updated (status, updated_at)` | 队列计数 / 心跳自愈 | `SCAN task_states` | 覆盖索引查找 |
+
+这两条不改变任何业务行为，只是把"数据量一大就慢"的隐患提前消掉；
+`tests/test_history_retention.py` 用 `EXPLAIN QUERY PLAN` 断言了查询确实走索引（防止以后被改回去）。
+
+### 3. 边界（如实）
+
+- SQLite 单文件方案的定位没变：真要上多机/高并发，换 PostgreSQL 时这两个索引照样需要，但迁移不是零成本。
+- 保留策略只按"失败 + 时间"两个维度，**没有**做按用户/按大小的配额清理；单机磁盘紧张时仍需外部监控。
