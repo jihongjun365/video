@@ -986,3 +986,62 @@ docker compose exec backend python -m app.prune_history --days 30             # 
 
 - SQLite 单文件方案的定位没变：真要上多机/高并发，换 PostgreSQL 时这两个索引照样需要，但迁移不是零成本。
 - 保留策略只按"失败 + 时间"两个维度，**没有**做按用户/按大小的配额清理；单机磁盘紧张时仍需外部监控。
+
+## 日志与排障：结构化日志 + request_id
+
+### 1. 现在每条日志都是一行 JSON（生产环境默认）
+
+```json
+{"ts": "2026-12-31T10:12:33.412+00:00", "level": "INFO", "logger": "access",
+ "msg": "POST /api/talking_head/render -> 200", "request_id": "9f3c2a1b7d4e5061",
+ "method": "POST", "path": "/api/talking_head/render", "status": 200, "duration_ms": 412}
+```
+
+- 字段固定：`ts / level / logger / msg / request_id` + 该条日志自己的字段（`path`、`status`、`duration_ms`…）；
+- 未捕获异常额外带 `exc`（完整堆栈字符串），一次请求的所有日志用 `request_id` 串起来；
+- 开发环境默认仍是人眼可读格式（`2026-12-31 10:12:33 INFO [rid] access: ...`），
+  本地调试不用看 JSON。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `LOG_FORMAT` | 生产 `json` / 其它 `text` | 强制 `json` 或 `text` |
+| `LOG_LEVEL` | `INFO` | 标准 logging 级别 |
+
+### 2. request_id：用户报障时最有用的一个信息
+
+- 每个请求都有 `request_id`：调用方传了 `X-Request-ID` 就用它（方便和前端/网关串起来），
+  没传就生成一个；**响应头一定回写** `X-Request-ID`；
+- 未捕获异常的 500 响应体里也带 `request_id`：
+
+  ```json
+  {"detail": "服务器内部错误，请查看后端日志", "request_id": "9f3c2a1b7d4e5061"}
+  ```
+
+  用户把这段贴过来，运维执行 `docker compose logs backend | grep 9f3c2a1b7d4e5061` 就能拿到那一次请求的完整上下文；
+- 健康检查与静态资源**不记访问日志**（否则每天几十万行噪音，真正的问题被淹掉）。
+
+### 3. 常用排查命令
+
+```bash
+# 只要错误
+docker compose logs backend --since 30m | grep '"level": "ERROR"'
+
+# 某个请求的完整上下文
+docker compose logs backend | grep 9f3c2a1b7d4e5061
+
+# 最慢的 10 次请求
+docker compose logs backend | grep '"logger": "access"' \
+  | jq -r '[.duration_ms, .path] | @tsv' | sort -rn | head -10
+```
+
+> 如果同时开着 uvicorn 自带访问日志，会出现"同一次请求两条记录"（uvicorn 一条、我们一条结构化）。
+> 想只保留结构化日志，用 `uvicorn ... --no-access-log`（或在 compose 的 command 里加这个参数）。
+
+### 4. 边界（如实）
+
+- 日志写 stdout（容器标准做法），**没有**内置轮转/采样：量大时请在宿主侧用 docker 的 `log-opts` 限制
+  （`max-size`/`max-file`），或接 Loki/ELK；
+- 只做了"单条日志的结构化"，**没有**接入分布式追踪（OpenTelemetry）：跨 API/worker 的链路
+  目前靠 `request_id` + `task_id` 两个字段人工串；
+- `request_id` 是"每次 HTTP 请求"级别，worker 里执行的任务没有 HTTP 请求，日志里
+  `request_id` 为 `-`，靠 `task_id` 定位。

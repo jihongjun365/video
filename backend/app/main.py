@@ -8,9 +8,9 @@ FastAPI 入口 —— 提供 3 个核心接口：
 
 运行方式见 backend/README.md
 """
+import logging
 import os
 import shutil
-import traceback
 import uuid
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
@@ -45,6 +45,15 @@ from . import (
     video_skills,
     voice_catalog,
 )
+from .observability import (
+    QUIET_PATHS,
+    RequestTimer,
+    get_request_id,
+    log_extra,
+    new_request_id,
+    request_id_var,
+    setup_logging,
+)
 from .schemas import (
     AdminStats,
     AuthResponse,
@@ -77,16 +86,65 @@ from .schemas import (
 from .styles import get_style, list_styles
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
+setup_logging()                       # 之后所有日志都带 request_id，生产默认 JSON 格式
+
+_access_logger = logging.getLogger("access")
 
 app = FastAPI(title="一句话生成口播视频 - MVP API")
 
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    """
+    给每个请求挂一个 request_id，并写一条结构化访问日志。
+
+    - 调用方（前端/网关）传了 `X-Request-ID` 就用它，方便跨服务串起来；没传就生成；
+    - 响应头一定回写 `X-Request-ID`，用户报障时把这个 ID 给我们，日志里一搜就是那一次；
+    - 健康检查/静态资源不记，避免刷屏。
+    """
+    incoming = (request.headers.get("x-request-id") or "").strip()
+    rid = incoming[:64] if incoming else new_request_id()
+    # 同时挂到 request.state：unhandled_exception_handler 由 ServerErrorMiddleware 调用，
+    # 那时本中间件已经退出、ContextVar 已复位，只能从 request 上取
+    request.state.request_id = rid
+    token = request_id_var.set(rid)
+    timer = RequestTimer()
+    try:
+        response = await call_next(request)
+    except Exception:
+        # 这里记一次带 request_id 的完整堆栈；下面的 unhandled handler 负责回 JSON 给前端
+        logging.getLogger("app.error").exception(
+            "请求处理异常 %s %s", request.method, request.url.path, extra={"request_id": rid}
+        )
+        raise
+    finally:
+        request_id_var.reset(token)
+
+    response.headers["X-Request-ID"] = rid
+    path = request.url.path
+    if not path.startswith(QUIET_PATHS):
+        _access_logger.info(
+            "%s %s -> %s", request.method, path, response.status_code,
+            extra=log_extra(request_id=rid, method=request.method, path=path,
+                            status=response.status_code, duration_ms=timer.elapsed_ms),
+        )
+    return response
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """未捕获异常也返回 JSON，避免前端 res.json() 收到纯文本 'Internal Server Error' 崩溃。
     服务端仍打印完整堆栈，便于查日志定位真实原因。"""
-    traceback.print_exc()
-    return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请查看后端日志"})
+    rid = getattr(request.state, "request_id", None) or get_request_id()
+    logging.getLogger("app.error").exception(
+        "未捕获异常 %s %s [request_id=%s]", request.method, request.url.path, rid,
+        extra={"request_id": rid},
+    )
+    # 把 request_id 一起返回：用户报障时给这个 ID，运维能在日志里精确定位到这一条
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "服务器内部错误，请查看后端日志", "request_id": rid},
+        headers={"X-Request-ID": rid},
+    )
 
 
 db.init_db()
