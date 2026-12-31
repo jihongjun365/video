@@ -243,3 +243,74 @@ docker compose up -d --force-recreate backend
 
 **部署更新**：`git pull` 后 `docker compose up -d --build --force-recreate backend`。
 回归测试见 `backend/tests/test_text_layout.py`（含原始故障复现：多行文案走完整分镜 + 逐帧渲染）。
+
+---
+
+## 生成的视频没有声音？免费 TTS 方案与排查路径
+
+### 根因（最可能）
+
+项目原先锁定 `edge-tts==6.1.12`（2024 年版本）。微软在 2026 年把语音接口鉴权升级为
+**`Sec-MS-GEC v2` token**（见 edge-tts 7.3.0 / 7.4.x 更新日志），旧客户端拿不到音频，
+于是整条配音链失败、静默降级成「静音占位」——视频就变成没声音。
+旧代码还把异常 `except: pass` 吞掉了，所以你只看到没声音、看不到原因。
+
+### 本次改动
+
+1. **升级 `edge-tts` 到 7.4.3**（requirements.txt），支持新鉴权 + 自动重试 + 代理；
+2. **不再吞异常**：每一次失败的真实原因都会带到任务结果 `qc.tts.error` / `qc.tts.attempts`，
+   前端在「没有声音」的视频下面直接显示原因；
+3. **新增离线兜底渠道 Piper**（MIT、免费、不需要外网），链接顺序：
+   商业网关 → edge-tts → Piper → 静音占位；
+4. **新增诊断接口**：`GET /api/tts/status`（能力探测）、`POST /api/tts/test`（真跑一次合成）；
+5. **`TTS_REQUIRE_REAL=1`**：所有真实渠道都失败时让任务失败并退额度，而不是产出一个没声音的视频。
+
+### 免费 TTS 方案对比
+
+| 方案 | 费用 | 需外网 | 质量 | 说明 |
+|---|---|---|---|---|
+| **edge-tts 7.4.x** | 完全免费 | 是（微软服务，大陆不稳定） | 很好（微软神经网络音色） | 默认渠道；升级后大概率直接恢复声音 |
+| **Piper**（本项目已内置） | 完全免费、MIT 可商用 | **否**，纯本地 CPU | 中等（清晰但偏机械） | 中文模型 `zh_CN-huayan-medium`，约 60MB；适合做兜底 |
+| 阿里云百炼 / 火山引擎 TTS | 有免费额度，超出按字符计费 | 是（国内节点快） | 很好 | 配 `TTS_API_URL`/`TTS_API_KEY`，最稳的商业方案 |
+| Kokoro / MeloTTS | 免费（模型需下载） | 否 | 中上 | 中文支持不如 Piper 成熟，未接入 |
+
+### 立即排查三步
+
+```bash
+cd /www/wwwroot/taopupu.mingboai.com/olw/video
+# 1. 重建后端（拿到 edge-tts 7.4.3）
+docker compose up -d --build --force-recreate backend
+# 2. 看能力状态
+curl -s http://127.0.0.1:8000/api/tts/status | python3 -m json.tool
+# 3. 真跑一次合成（需要登录 token，或用容器内直连）
+docker compose exec backend python -c "
+import asyncio, tempfile, os
+from app import tts
+d = tempfile.mkdtemp(); p = os.path.join(d,'t.mp3')
+r = asyncio.run(tts.synthesize_speech('这是一段配音测试。', p))
+print(r['provider'], r['is_real_tts'], r.get('tts_error'))
+print('attempts:', r.get('attempts'))
+"
+```
+
+返回里 `provider=edge_tts / is_real_tts=True` 就说明声音回来了。
+
+### 如果 edge-tts 仍然不通（大陆机房常见）
+
+启用完全离线的 Piper（一次性操作）：
+
+```bash
+# 1. 装 piper-tts 进镜像
+INSTALL_PIPER=1 docker compose build backend && docker compose up -d backend
+# 2. 下载中文语音模型（走 hf-mirror 镜像，约 60MB）
+bash scripts/download_piper_voice.sh
+# 3. backend/.env
+#    TTS_PROVIDER=auto        # 或 piper（强制只用离线）
+#    PIPER_VOICE=zh_CN-huayan-medium
+#    TTS_REQUIRE_REAL=1
+docker compose up -d --force-recreate backend
+```
+
+**如实说明**：Piper 分支按 `piper-tts==1.9.3` 的公开 API 实现，但开发环境无法访问 Hugging Face，
+**没有下载中文模型做过真实合成验证**；未安装/缺模型时会记录原因并继续降级，不会假装成功。
+部署后请用上面的第 3 步实测一次。若提示中文音素化缺 `g2pw` 资源，按 piper-tts 文档补齐后再试。

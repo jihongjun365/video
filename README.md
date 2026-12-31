@@ -221,3 +221,7 @@ npm run dev
 
 Pillow 的 `textlength()` 遇到含 `
 ` 的文本会抛 `can't measure length of multiline text`，导致多行文案整条任务失败。现在换行在 `split_into_scenes()` 就被当作句子边界（`text_layout.single_line` 兜底压平），渲染器所有文本测量统一改走 `text_layout.measure_width()`；同时修掉知识图解风英文字体写死路径导致的 `OSError`。回归测试见 `backend/tests/test_text_layout.py`。
+
+### 配音（TTS）：升级 edge-tts + 离线 Piper 兜底 + 失败原因可见
+
+生成的视频没声音，本质是配音链全挂后静默降级为静音占位：项目原锁定 `edge-tts==6.1.12`，与微软 2026 年的 `Sec-MS-GEC v2` 鉴权不匹配（7.3.0 起才支持），且旧代码把异常吞掉了。现升级到 7.4.3，降级链为 **商业网关 → edge-tts → Piper（离线、MIT、免费） → 静音**，每一步失败原因写入 `qc.tts.error/attempts` 并在前端展示；新增 `GET /api/tts/status`、`POST /api/tts/test` 诊断接口，`TTS_REQUIRE_REAL=1` 可让任务失败退额度而不是产出哑视频。详见 `DEPLOYMENT.md` 末节。

@@ -102,6 +102,7 @@ async def _run_hyperframes_pipeline(
     )
     shutil.rmtree(frames_dir, ignore_errors=True)  # 导出成功后清理逐帧PNG，节省磁盘
     qc_result = ffmpeg_export.probe_video(out_path)
+    qc_result["tts"] = _summarize_tts([tts_result])
     db.update_task_state(task_id, **{
         "status": "done",
         "video_path": out_path,
@@ -151,11 +152,13 @@ async def _run_simple_pipeline(
     tts_provider = "silence_fallback"
     asr_reports: list[dict | None] = []
     subtitle_alignment_modes: list[str] = []
+    tts_results: list[dict] = []
     for idx, scene in enumerate(scene_script["scenes"]):
         audio_out = os.path.join(task_dir, f"scene_{idx}.mp3")
         tts_result = await tts.synthesize_speech(
             scene["raw_text"], audio_out, voice=voice or tts.DEFAULT_VOICE, speech_rate=speech_rate
         )
+        tts_results.append(tts_result)
         scene_audio_paths.append(tts_result["audio_path"])
         any_real_tts = any_real_tts or tts_result["is_real_tts"]
         tts_provider = tts_result.get("provider", tts_provider)
@@ -193,6 +196,7 @@ async def _run_simple_pipeline(
     qc_result = ffmpeg_export.probe_video(out_path)
     qc_result["subtitle_alignment"] = "asr" if "asr" in subtitle_alignment_modes else "estimated"
     qc_result["asr"] = _summarize_asr_reports(asr_reports)
+    qc_result["tts"] = _summarize_tts(tts_results)
 
     db.update_task_state(task_id, **{
         "status": "done",
@@ -251,4 +255,28 @@ def _summarize_asr_reports(reports: list[dict | None]) -> dict:
         "min_similarity": round(min(sims), 4) if sims else None,
         "warnings": warnings,
         "notes": notes,
+    }
+
+
+def _summarize_tts(results: list[dict]) -> dict:
+    """
+    汇总配音结果，核心目的：把「为什么会变成静音」的真实原因交给用户，
+    而不是只给一个"静音占位"标签让人无从下手。
+    """
+    usable = [r for r in results if r]
+    if not usable:
+        return {"provider": None, "is_real": False, "error": "没有配音结果"}
+    provider = usable[-1].get("provider")
+    attempts: list[str] = []
+    for r in usable:
+        for a in r.get("attempts") or []:
+            if a not in attempts:
+                attempts.append(a)
+    error = next((r.get("tts_error") for r in usable if r.get("tts_error")), None)
+    return {
+        "provider": provider,
+        "is_real": all(r.get("is_real_tts") for r in usable),
+        "scenes": len(usable),
+        "error": error,
+        "attempts": attempts,
     }

@@ -84,7 +84,15 @@ export type TaskView = {
   created_at?: number;
   is_real_tts?: boolean | null;
   tts_provider?: string | null;
-  qc?: { pass: boolean; issues: string[]; duration_sec: number; resolution: string } | null;
+  qc?: {
+    pass: boolean;
+    issues: string[];
+    duration_sec: number;
+    resolution: string;
+    subtitle_alignment?: string;
+    tts?: { provider?: string | null; is_real?: boolean; error?: string | null; attempts?: string[] } | null;
+    asr?: { enabled?: boolean; notes?: string[]; warnings?: string[] } | null;
+  } | null;
   ai_disclosure?: boolean;
   batch?: boolean;
 };

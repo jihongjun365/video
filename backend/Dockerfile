@@ -32,6 +32,15 @@ RUN pip install --no-cache-dir --prefer-binary \
     --index-url "${PIP_INDEX_URL}" \
     -r requirements.txt
 
+# 可选：本地离线 TTS（Piper，MIT）。体积约 +50MB，默认不装；
+# 需要 edge-tts 失败时的离线兜底时：docker compose build --build-arg INSTALL_PIPER=1 backend
+ARG INSTALL_PIPER=0
+COPY requirements-optional.txt ./
+RUN if [ "$INSTALL_PIPER" = "1" ]; then \
+        pip install --no-cache-dir --prefer-binary --timeout 120 --retries 10 \
+            --index-url "${PIP_INDEX_URL}" -r requirements-optional.txt; \
+    fi
+
 COPY . .
 
 # renderer.py / hyperframes_renderer.py 里的字体候选路径没有包含Debian的
