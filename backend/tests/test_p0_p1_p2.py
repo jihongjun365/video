@@ -90,6 +90,20 @@ class ModerationTests(unittest.TestCase):
             with self.assertRaises(content_moderation.ModerationUnavailable):
                 asyncio.run(content_moderation.moderate_text("测试文本"))
 
+    def test_non_json_gateway_error_is_actionable_and_still_fails_closed(self):
+        """网关返回 HTML/空响应时给出状态码与响应片段，但仍保持 fail-closed，不放行"""
+        with patch.object(content_moderation, "GATEWAY_URL", "https://gateway.test/moderate"), \
+             patch.object(content_moderation, "GATEWAY_KEY", "k"), \
+             patch("app.content_moderation.requests.post") as post:
+            post.return_value.status_code = 200
+            post.return_value.headers = {"Content-Type": "text/html"}
+            post.return_value.text = "<html>502 Bad Gateway</html>"
+            post.return_value.json.side_effect = ValueError("Expecting value: line 1 column 1 (char 0)")
+            with self.assertRaises(content_moderation.ModerationUnavailable) as ctx:
+                asyncio.run(content_moderation.moderate_text("测试文本"))
+            self.assertIn("text/html", str(ctx.exception))
+            self.assertIn("502 Bad Gateway", str(ctx.exception))
+
     def test_dev_fallback_explicit_warning_and_prod_fail_closed(self):
         with patch.object(content_moderation, "GATEWAY_URL", ""), \
              patch.object(content_moderation, "GATEWAY_KEY", ""), \

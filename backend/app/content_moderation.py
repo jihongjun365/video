@@ -25,8 +25,8 @@ import requests
 
 ALIYUN_ENDPOINT = os.environ.get("ALIYUN_CONTENT_SECURITY_ENDPOINT")
 ALIYUN_ACCESS_KEY = os.environ.get("ALIYUN_CONTENT_SECURITY_AK")
-GATEWAY_URL = os.environ.get("CONTENT_MODERATION_API_URL", "")
-GATEWAY_KEY = os.environ.get("CONTENT_MODERATION_API_KEY", "")
+GATEWAY_URL = os.environ.get("CONTENT_MODERATION_API_URL", "").strip()
+GATEWAY_KEY = os.environ.get("CONTENT_MODERATION_API_KEY", "").strip()
 GATEWAY_TIMEOUT = float(os.environ.get("CONTENT_MODERATION_TIMEOUT", "5"))
 
 FALLBACK_WARNING = "未启用专业内容审核（仅做了基础格式检查），不可作为正式上线的内容安全保障"
@@ -48,10 +48,25 @@ def _call_gateway(text: str) -> dict:
             headers={"Authorization": f"Bearer {GATEWAY_KEY}"},
             timeout=GATEWAY_TIMEOUT,
         )
-        resp.raise_for_status()
+    except Exception as e:
+        raise ModerationUnavailable(f"专业审核服务连接失败（{GATEWAY_URL}）: {e}") from e
+
+    snippet = (resp.text or "").strip().replace("\n", " ")[:160] or "空响应"
+    ctype = "未知"
+    if hasattr(resp, "headers"):
+        ctype = resp.headers.get("content-type") or resp.headers.get("Content-Type") or "未知"
+    if resp.status_code >= 400:
+        raise ModerationUnavailable(
+            f"专业审核网关返回 HTTP {resp.status_code}（Content-Type: {ctype}）：{snippet}"
+        )
+    try:
         data = resp.json()
     except Exception as e:
-        raise ModerationUnavailable(f"专业审核服务调用失败: {e}") from e
+        raise ModerationUnavailable(
+            f"专业审核网关未返回 JSON（HTTP {resp.status_code}, Content-Type: {ctype}）：{snippet}；"
+            "请确认 CONTENT_MODERATION_API_URL 指向按 POST {\"text\"} -> {\"pass\": bool} 约定实现的网关，"
+            "而不是服务商控制台首页或反向代理错误页"
+        ) from e
 
     if not isinstance(data, dict) or not isinstance(data.get("pass"), bool):
         raise ModerationUnavailable("专业审核服务返回格式不符合约定（需要 {\"pass\": bool, \"reason\"?: str}）")

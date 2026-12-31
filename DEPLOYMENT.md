@@ -85,6 +85,21 @@ docker compose up -d --build --force-recreate
 启动成功后 `docker compose logs backend` 会打印 `[startup] APP_ENV=... | moderation_professional=...` 一行，
 且 `curl http://127.0.0.1:8000/api/health` 应返回 `{"ok":true,"ai_disclosure":"AI生成"}`。
 
+### 生成时报「专业审核服务调用失败：Expecting value: line 1 column 1 (char 0)」
+
+说明后端成功连上了 `CONTENT_MODERATION_API_URL`，但网关返回的**不是 JSON**（多半是 HTML 错误页、空响应或服务商控制台页面）。
+新版会把 HTTP 状态码、`Content-Type` 与响应前 160 字符写进报错，据此核对网关是否严格实现了约定协议：
+
+```bash
+curl -i -X POST "$CONTENT_MODERATION_API_URL" \
+  -H "Authorization: Bearer $CONTENT_MODERATION_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"测试文案"}'
+# 期望：200 且响应体为 {"pass": true} 或 {"pass": false, "reason": "..."}
+```
+
+**生产环境不会因此静默放行**（`AGENT_RULES.md` 规则三：不能临时关闭审核绕过红线）。若尚未接入正式审核网关，仅联调可把 `APP_ENV` 临时改为 `development`，前端会明确提示「未启用专业内容审核」，不可用于正式上线。
+
 ### 构建阶段 `pip install` 报 `Read timed out` 怎么办
 
 `backend/Dockerfile` 已针对**大陆部署**做了两件事：
