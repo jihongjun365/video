@@ -50,8 +50,9 @@ async function proxy(req: NextRequest, ctx: { params: { path: string[] } }): Pro
       {
         detail:
           `前端无法访问后端服务（${BACKEND_BASE}/api/${path}）：${reason}。` +
-          "请确认 backend 容器处于 Up 状态、NEXT_PUBLIC_API_BASE 指向 backend:8000，" +
-          "并执行 docker compose logs --tail=80 backend 查看是否在启动检查阶段退出。",
+          "常见原因是 backend 在生产启动检查阶段退出：请确认 backend/.env 已配置真实随机的 APP_SECRET_KEY、" +
+          "ADMIN_EMAILS、真实域名的 CORS_ALLOWED_ORIGINS、CONTENT_MODERATION_API_URL 与 CONTENT_MODERATION_API_KEY" +
+          "（联调阶段可临时设 APP_ENV=development）；然后执行 docker compose logs --tail=80 backend 查看具体原因。",
       },
       { status: 503, headers: { "content-type": "application/json; charset=utf-8" } }
     );

@@ -15,6 +15,13 @@ services:
       - ./backend/models:/app/models   # 挂载人像抠图模型文件目录
       - ./backend/keys:/app/keys        # 挂载支付宝密钥文件目录
     restart: unless-stopped
+    healthcheck:
+      # 后端是否真的在监听 8000；启动检查失败退出时 docker compose ps 会显示 unhealthy/restarting
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 20s
 
   frontend:
     build:
