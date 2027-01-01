@@ -96,6 +96,8 @@ export type TaskView = {
   } | null;
   ai_disclosure?: boolean;
   batch?: boolean;
+  /** 成片已按保留期清理（后端 expire_media.py；记录还在，文件没了） */
+  media_expired?: boolean;
   /** 动态定价账单：预扣/实扣/退补（后端 pricing.settle_task 写入，见 backend/app/pricing.py） */
   billing?: {
     charged?: number;

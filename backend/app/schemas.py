@@ -54,6 +54,8 @@ class TaskStatus(BaseModel):
     content_source: Optional[str] = None  # "llm" 或 "heuristic"，仅 hyperframes_explainer 风格会返回
     stage: Optional[str] = None  # 进行中的阶段（检测气口/识别字幕/裁剪合成/质检），结束为 None
     billing: Optional[dict] = None  # 动态定价账单：预扣/实际/退补/成本分项（见 pricing.settle_task）
+    media_expired: bool = False     # 成片/源片已按保留期清理：记录还在，文件没了（见 expire_media.py）
+    media_expired_at: Optional[float] = None
     mode_id: Optional[str] = None
     template_id: Optional[str] = None
     ai_disclosure: bool = True  # 导出文件默认带显式+隐式AI标识（见 ai_disclosure.py）

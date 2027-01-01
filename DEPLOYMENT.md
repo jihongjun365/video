@@ -1060,6 +1060,39 @@ docker compose exec backend python -m app.prune_history --days 30             # 
 
 `HISTORY_RETENTION_DAYS=0` 表示完全不清理（想自己用外部任务做归档时用）。
 
+### 1.5 源片/成片也会过期（`SOURCE_RETENTION_DAYS` 默认 7 天、`OUTPUT_RETENTION_DAYS` 默认 90 天）
+
+上面清的是**记录**，这里清的是**文件**。`storage/` 只会变大：一条 1 分钟成片 1~3 MB，
+日更 100 条一年就是几十 GB；磁盘写满不只是"新视频存不下"，SQLite 的 WAL 也在这块盘上，
+会直接把任务打成 failed 并牵连整机。
+
+| 对象 | 保留期 | 环境变量 | 处理 |
+|---|---|---|---|
+| 成片 `storage/<task_id>/` | 90 天 | `OUTPUT_RETENTION_DAYS` | 目录删除；`video_path` 置空 + `media_expired_at` |
+| 源片 `storage/talking_head/<source_id>/` | 7 天 | `SOURCE_RETENTION_DAYS` | 目录删除（用户原片，含人像/声音，不宜久留） |
+
+- 设 `0` = 该类不自动清理；`pending`/`running` 的任务目录与正在被引用的源片一律跳过。
+- 任务记录与账单不删，用户能看到「成片已过期」；接口 `GET /api/tasks/{id}`、`GET /api/history`
+  返回 `media_expired: true`，前端据此显示提示而不是坏掉的播放按钮。
+- 入口三处：启动自动跑一次、`python -m app.expire_media --dry-run` 预览、管理端「系统状态」页按钮（写审计）。
+- 与定价的关系：定价里的存储成本按「成片 + 源片 GB × 保留月数」折算，
+  **改这两个保留期后要同步 `storage_months`**，否则成本口径会和实际占用对不上。
+
+### 1.6 数据库迁移：起来就自动补齐，升级前先备份
+
+schema 版本存在 SQLite 的 `PRAGMA user_version` 里，启动时 `init_db()` 按顺序跑未应用的迁移
+（`app/db/migrations.py`，当前目标 `v5`）。老库（版本 0）也能平滑追上：每条迁移都是幂等的。
+
+```bash
+# 升级前（强烈建议）：先备份库文件 + 确认版本
+docker compose exec backend sh -c 'cp storage/app.db /tmp/app.db.bak && \
+  python -c "from app import db; print(db.schema_info())"'
+# 升级后看日志应该出现：[startup] 数据库 schema=v5/5（已最新）
+```
+
+迁移是「只往前走」的：**没有自动回滚**。需要回退时用备份恢复（SQLite 单文件，`cp` 回去即可）。
+加新迁移的唯一要求：版本号连续递增、函数幂等、不改已经发布过的条目。
+
 ### 2. 加了两个索引（`init_db()` 里 `CREATE INDEX IF NOT EXISTS`，老库自动补上）
 
 | 索引 | 服务的查询 | 之前 | 现在 |

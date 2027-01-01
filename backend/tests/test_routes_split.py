@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import db  # noqa: E402
 from app import main as app_main  # noqa: E402
 
-ROUTERS_DIR = os.path.join(BACKEND_DIR, "app", "routers")
+ROUTERS_DIR = os.path.join(BACKEND_DIR, "app", "routers")   # 历史遗留：早期只检查 routers，现在扫全部子包
 
 # 拆分前后逐条比对过的路由快照（拆分时 39 条；第 16 轮动态定价新增 /api/pricing/quote → 40 条）。改动接口时请同步更新这里——
 # 这条断言的作用不是"锁死 API"，而是让任何意外增删都在评审里显形。
@@ -128,8 +128,174 @@ class RouteTableTests(unittest.TestCase):
         self.assertEqual(offenders, [], "路由定义出现在了意外的模块里：" + "；".join(offenders))
 
 
+# 管理端（/admin）的路由快照：第 17 轮把 admin_console.py（1643 行）拆成 app/admin/ 包，
+# 拆分前后 47 条路由逐条比对一致。改后台功能时请同步这里。
+ADMIN_ROUTES = [
+    ("GET", "/", "index"),
+    ("GET", "/channels", "channels_page"),
+    ("GET", "/credits", "credits_page"),
+    ("GET", "/dashboard", "dashboard"),
+    ("GET", "/dialog", "dialog_page"),
+    ("GET", "/export/channels.csv", "export_channels"),
+    ("GET", "/export/codes.csv", "export_codes"),
+    ("GET", "/export/orders.csv", "export_orders"),
+    ("GET", "/export/tasks.csv", "export_tasks"),
+    ("GET", "/export/users.csv", "export_users"),
+    ("GET", "/login", "login_form"),
+    ("GET", "/orders", "orders_page"),
+    ("GET", "/pricing", "pricing_page"),
+    ("GET", "/quota", "quota_page"),
+    ("GET", "/redeem", "redeem_page"),
+    ("GET", "/security", "security_page"),
+    ("GET", "/system", "system_page"),
+    ("GET", "/tasks", "tasks_page"),
+    ("GET", "/users", "users_page"),
+    ("POST", "/credits/default", "save_default_cost"),
+    ("POST", "/credits/mode", "save_mode_cost"),
+    ("POST", "/credits/mode/clear", "clear_mode_cost"),
+    ("POST", "/credits/style", "save_style_cost"),
+    ("POST", "/credits/style/clear", "clear_style_cost"),
+    ("POST", "/dialog", "save_dialog_rules"),
+    ("POST", "/login", "login_submit"),
+    ("POST", "/logout", "logout"),
+    ("POST", "/orders/{order_id}/mark-paid", "mark_paid_order"),
+    ("POST", "/orders/{order_id}/refund", "refund_order"),
+    ("POST", "/pricing/mode", "save_pricing_mode"),
+    ("POST", "/pricing/save", "save_prices"),
+    ("POST", "/quota/default", "save_quota_default"),
+    ("POST", "/quota/package", "save_quota_package"),
+    ("POST", "/quota/package/clear", "clear_quota_package"),
+    ("POST", "/quota/user", "save_quota_user"),
+    ("POST", "/quota/user/clear", "clear_quota_user"),
+    ("POST", "/redeem", "create_redeem"),
+    ("POST", "/redeem/rules", "save_redeem_rules"),
+    ("POST", "/security/disable", "disable_2fa"),
+    ("POST", "/security/enable", "enable_2fa"),
+    ("POST", "/system/expire-media", "expire_media_now"),
+    ("POST", "/system/reap-tasks", "reap_tasks"),
+    ("POST", "/tasks/{task_id}/delete", "delete_task"),
+    ("POST", "/tasks/{task_id}/rerun", "rerun_task"),
+    ("POST", "/users/{user_id}/ban", "ban_user"),
+    ("POST", "/users/{user_id}/credits", "adjust_credits"),
+    ("POST", "/users/{user_id}/credits/set", "set_user_credits"),
+    ("POST", "/users/{user_id}/unban", "unban_user"),
+]
+
+
+class AdminRouteTableTests(unittest.TestCase):
+    """管理端拆分后的护栏：路由快照 + 模块归属 + 页面真渲染"""
+
+    def test_admin_route_table_matches_snapshot(self):
+        from app.admin import admin_app
+
+        actual = sorted(
+            (sorted(r.methods)[0], r.path, r.name)
+            for r in admin_app.routes
+            if isinstance(r, APIRoute)
+        )
+        self.assertEqual(actual, sorted(ADMIN_ROUTES), "管理端路由表与拆分前快照不一致")
+
+    def test_admin_route_count(self):
+        from app.admin import admin_app
+
+        self.assertEqual(sum(1 for r in admin_app.routes if isinstance(r, APIRoute)), 48)
+
+    def test_admin_routes_live_in_admin_package(self):
+        """路由定义只能出现在 app/admin/*，别再往单个大文件里堆"""
+        from app.admin import admin_app
+
+        offenders = []
+        for route in admin_app.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            module = getattr(route.endpoint, "__module__", "")
+            if not module.startswith("app.admin."):
+                offenders.append(f"{route.path} -> {module}")
+        self.assertEqual(offenders, [], "管理端路由定义出现在了意外的模块里：" + "；".join(offenders))
+
+    def test_login_page_renders(self):
+        """拆完至少整页能渲染出来（CSRF 注入、CSS、导航都在 _page 里）"""
+        from app.admin import admin_app
+
+        client = TestClient(admin_app)
+        res = client.get("/login")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("运营管理端", res.text)
+        self.assertIn('name="csrf"', res.text)
+
+    def test_legacy_module_still_exports(self):
+        """兼容外壳：老代码 from app import admin_console 仍可用"""
+        from app import admin_console
+        from app.admin import admin_app
+
+        self.assertIs(admin_console.admin_app, admin_app)
+        self.assertTrue(admin_console.COOKIE_NAME)
+        self.assertEqual(admin_console.e("<b>"), "&lt;b&gt;")
+
+
+class DbPackageTests(unittest.TestCase):
+    """
+    数据层拆包（第 18 轮：app/db.py 1005 行 → app/db/ 目录）后的护栏。
+
+    最关键的一条是"patch 还能不能被吃到"：全仓库有 20+ 处
+    `patch.object(db, "DB_PATH" | "active_task_count" | ...)`，只要包没有再导出这些名字，
+    patch 会静静地作用在一个没人用的对象上 —— 测试全绿，实际上全在写开发库。
+    """
+
+    def test_public_names_are_reexported(self):
+        from app import db
+
+        for name in ("DB_PATH", "DEFAULT_FREE_CREDITS", "get_conn", "init_db", "create_user",
+                     "active_task_count", "claim_next_task", "admin_stats", "redeem_code",
+                     "get_settings", "log_admin_action"):
+            self.assertTrue(hasattr(db, name), f"app.db 少了 {name}")
+        self.assertTrue(callable(db.get_conn))
+        self.assertTrue(db.__file__.endswith(os.path.join("app", "db", "__init__.py")))
+
+    def test_init_module_declares_no_logic(self):
+        """包的 __init__ 只做常量 + 再导出，不该再长出函数来"""
+        app_db = os.path.join(BACKEND_DIR, "app", "db")
+        with open(os.path.join(app_db, "__init__.py"), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        funcs = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+        self.assertEqual(funcs, [], f"app/db/__init__.py 里出现了函数定义：{funcs}")
+        self.assertLess(len(open(os.path.join(app_db, "__init__.py"), encoding="utf-8").readlines()), 200)
+
+    def test_db_path_patch_redirects_connections(self):
+        """patch.object(db, "DB_PATH") 必须真的换库（否则测试会写脏开发库）"""
+        from app import db
+
+        tmpdir = tempfile.mkdtemp(prefix="db-patch-")
+        original = db.DB_PATH
+        try:
+            with mock.patch.object(db, "DB_PATH", os.path.join(tmpdir, "patch.db")):
+                db.init_db()
+                db.create_user("patch-check@example.com", "x$y")
+                with db.get_conn() as conn:
+                    got = conn.execute("SELECT email FROM users").fetchall()
+                self.assertEqual([r["email"] for r in got], ["patch-check@example.com"])
+                self.assertTrue(os.path.exists(os.path.join(tmpdir, "patch.db")))
+        finally:
+            db.DB_PATH = original
+
+    def test_function_patch_is_honored(self):
+        from app import db
+
+        with mock.patch.object(db, "active_task_count", return_value=4242):
+            self.assertEqual(db.active_task_count(), 4242)
+
+
 class RelativeImportTests(unittest.TestCase):
-    """`from . import x` 在 app/routers/ 里必须是 app.routers.x，`.. `才是 app.x"""
+    """
+    `from . import x` 在子包里必须是「本包.x」，跨到 app.* 得写 `..`。
+
+    这条护栏是有血泪的：
+    - 第 15 轮拆 main.py → app/routers/ 时，函数体里的 `from . import talking_head_service`
+      就从 app.* 变成了 app.routers.*，一调用就 ImportError，300 个测试全绿没发现；
+    - 第 17 轮拆 admin_console.py → app/admin/ 时同一条坑又踩了一次（`from . import pipeline`、
+      `from .payment import CREDIT_PACKAGES`），这次是管理端「重跑」500 + 配额页套餐列表空着。
+    所以这里扫 **app/ 下所有子包**，不只有 routers。
+    """
 
     @staticmethod
     def _import(dotted):
@@ -139,32 +305,38 @@ class RelativeImportTests(unittest.TestCase):
         except ModuleNotFoundError:
             return None
 
-    def _router_modules(self):
-        for name in sorted(os.listdir(ROUTERS_DIR)):
-            if name.endswith(".py"):
-                yield os.path.join(ROUTERS_DIR, name)
+    def _package_files(self):
+        """app/ 下每个子包里的 .py 文件（routers/、admin/、以及以后新增的）"""
+        app_dir = os.path.join(BACKEND_DIR, "app")
+        for name in sorted(os.listdir(app_dir)):
+            sub = os.path.join(app_dir, name)
+            if not os.path.isdir(sub) or not os.path.exists(os.path.join(sub, "__init__.py")):
+                continue
+            for fname in sorted(os.listdir(sub)):
+                if fname.endswith(".py"):
+                    yield name, os.path.join(sub, fname)
 
     def test_relative_imports_resolve(self):
         broken = []
-        for path in self._router_modules():
+        for pkg, path in self._package_files():
             with open(path, encoding="utf-8") as fh:
                 tree = ast.parse(fh.read(), filename=path)
             for node in ast.walk(tree):
                 if not isinstance(node, ast.ImportFrom) or not node.level:
                     continue
-                # level 1 = 当前包(.=app.routers)，level 2 = 上一级(.=app)
-                package = "app.routers" if node.level == 1 else "app"
+                # level 1 = 当前包(.=app.<pkg>)，level 2 = 上一级(.=app)
+                package = f"app.{pkg}" if node.level == 1 else "app"
                 dotted = package if node.module is None else f"{package}.{node.module}"
                 module = self._import(dotted)
                 if module is None:
-                    broken.append(f"{os.path.basename(path)}: from {'.' * node.level}{node.module or ''} -> {dotted} 不存在")
+                    broken.append(f"{pkg}/{os.path.basename(path)}: from {'.' * node.level}{node.module or ''} -> {dotted} 不存在")
                     continue
                 if node.module is None:
                     # `from . import x` 里的 x 可以是子模块也可以是包内属性
                     for alias in node.names:
                         if self._import(f"{dotted}.{alias.name}") is None and not hasattr(module, alias.name):
                             broken.append(
-                                f"{os.path.basename(path)}: from . import {alias.name} -> {dotted}.{alias.name} 不存在"
+                                f"{pkg}/{os.path.basename(path)}: from . import {alias.name} -> {dotted}.{alias.name} 不存在"
                             )
         self.assertEqual(broken, [], "下列相对导入解析不到（拆分时层级没改对）：\n" + "\n".join(broken))
 

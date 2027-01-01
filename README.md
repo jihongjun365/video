@@ -364,6 +364,129 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 > 如实说明：队列直接用 SQLite 实现，没有引入 Redis/RQ（少一个中间件少一处故障点，单机够用）。
 > 沙盒只验证了单 worker 全链路与线程级并发领取；多容器真实压测还没做，扩到多机建议换 Redis。
 
+### 数据库版本迁移 + 源片/成片过期（本轮）
+
+两件「平时感觉不到、出事时全靠它」的事。
+
+**① 迁移有了版本号**：以前 `init_db()` 结尾是四段手写的「`PRAGMA table_info` 看列在不在 → 不存在就 ALTER」。
+只做加法够用，但说不清三件事：库到底是什么版本、改动有没有先后、想改列名/类型（SQLite 要重建表）时能怎么办。
+现在迁移是**有序列表 + 版本号**，版本存在 SQLite 自带的 `PRAGMA user_version` 里（不额外建表，随事务原子提交）：
+
+| 版本 | 内容 |
+|---|---|
+| #1 | `generation_tasks` 补 `mode_id` / `template_id` / `credits_used` |
+| #2 | `task_states` 补 `payload_json` / `claimed_by` / `stage` |
+| #3 | `task_states` 补 `usage_json`（用量与账单） |
+| #4 | `users.banned` + `orders` 售后字段 |
+| #5 | `task_states` 补 `media_expired_at`（本轮新增，媒体过期用） |
+
+- 每条迁移**必须幂等**：老库 `user_version=0` 但列早就被旧 ALTER 补过，跑一遍等于什么都没改再打上版本号；
+  不幂等的话第一次升级就会在「列已存在」上炸掉（有专门的测试盯这条）。
+- 跑迁移用 `BEGIN IMMEDIATE`：**跑迁移 + 写版本号在一个事务里**，中途崩溃不会留下"列加了但版本号没写"的状态。
+- 启动日志会说话：`[startup] 数据库 schema=v5/5（已最新）`，管理端「系统状态」页也能看到版本与待应用迁移。
+
+**② 源片/成片有了保留期**（`OUTPUT_RETENTION_DAYS` 默认 90 天、`SOURCE_RETENTION_DAYS` 默认 7 天，0 = 不自动清理）：
+
+| 对象 | 位置 | 处理 |
+|---|---|---|
+| 成片 | `storage/<task_id>/` | 目录整体删除（含中间音频），`video_path` 置空 + 记 `media_expired_at` |
+| 源片 | `storage/talking_head/<source_id>/` | 目录删除（用户原片，保留期更短） |
+| `pending`/`running` 的任务 | — | **不碰**（删了 worker 写不出来，任务必失败） |
+| 仍被排队/渲染中任务引用的源片 | — | **不碰**（正在读这个文件） |
+
+- 任务记录、账单**一行都不删**：用户历史里照样能看到"这条跑过、扣了几分"，只是标「成片已过期」。
+- 三处入口：启动时自动跑一次、`python -m app.expire_media [--dry-run] [--kind source|output]`、
+  管理端「系统状态」页的一键按钮（写审计）。
+- 接口跟着诚实：`GET /api/tasks/{id}` 与 `GET /api/history` 新增 `media_expired`，前端把播放按钮换成
+  「成片已过期，文件按保留期清理了」的提示 —— 不给人一个点了 404 的按钮。
+
+**③ 测试不再写开发库**：`tests/conftest.py` 给整轮测试挂了一份临时库（session 级 patch `db.DB_PATH`）。
+以前跑一轮测试会在开发库里留几百条 `pending`（带着刚写的心跳、不算卡死）→ **占满队列**，
+本地点「生成」直接 429，得先手动清库才能冒烟。现在开发库只留给手动冒烟：
+连跑两轮全量测试，开发库 `task_states` / `users` 行数**一行没变**（3082 / 363）。
+
+真机验证：`/admin/system` 显示 `数据库版本 5 / 目标 5`、媒体占用「成片 196 个 32.5 MB / 源片 10 个 1.6 MB」；
+造一条 200 天前的成片 `storage/expiretest01/` 跑 CLI —— dry-run 报「将删除 1 个」，真跑后目录消失、
+记录仍在且 `video_path=null`、`media_expired_at` 有值。
+
+### 拆数据层：`db.py` 1005 行 → `app/db/` 包（紧随其后）
+
+管理端拆完，最后一块巨型文件是数据层：`db.py` 1005 行，注册/额度/任务状态机/渲染队列/订单/运营操作/
+设置/兑换码/看板聚合全挤在一个文件里。同样按领域机械拆包，**对外接口一个都没变**：
+
+| 拆分后 | 内容 | 行数 |
+|---|---|---|
+| `app/db/core.py` | `get_conn`、`init_db`（建表 + `ALTER TABLE` 补列）、`stale_task_seconds` | 160 |
+| `app/db/users.py` | 注册/查询/扣退积分/封禁/改额度/最近已购套餐 | 107 |
+| `app/db/tasks.py` | 任务记录 + `task_states` 状态机、heartbeat、卡死清理与退款、用量统计 | 289 |
+| `app/db/queue.py` | 渲染队列：入队 / `claim_next_task`（`BEGIN IMMEDIATE`）/ 释放 / 统计 | 88 |
+| `app/db/orders.py` | 订单与支付、运营退款/补单 | 75 |
+| `app/db/ops.py` | 审计日志、删除任务、渠道统计 | 69 |
+| `app/db/settings.py` | 运行期可改设置（定价、积分规则、配额…） | 29 |
+| `app/db/codes.py` | 兑换码：生成、核销、记录 | 82 |
+| `app/db/stats.py` | 运营看板聚合 + 各列表分页查询 | 119 |
+| `app/db/__init__.py` | 常量 `DB_PATH` / `DEFAULT_FREE_CREDITS` + 把 54 个函数全部再导出 | 153 |
+
+零变化怎么保证：54 个函数逐字比对，只有 4 处**有意**改动 —— 3 处把 `sqlite3.connect(DB_PATH)`
+换成 `sqlite3.connect(_db_path())`（见下）、1 处相对导入从 `.` 改成 `..`。
+
+> **`DB_PATH` 为什么故意"绕一圈"取值**：全仓库有 20+ 处 `patch.object(db, "DB_PATH", 临时目录)`，
+> 靠它让测试不写脏开发库。拆包之后如果 `core.py` 在导入时就把路径固定成自己的模块变量，
+> 那些 patch 会作用在一个没人读的属性上 —— **测试全绿，实际全在写开发库**。
+> 所以常量留在包里，`core._db_path()` 每次调用现取，两条专门的测试盯着这件事
+> （`DbPackageTests`：patch 之后 `init_db()` 必须真的建在临时目录里）。
+
+> **相对导入的坑第三次出现，这次是护栏自己抓住的**：`db/codes.py` 里原有的
+> `from . import redeem_rules` 在 `app/db.py` 时代指 `app.redeem_rules`，搬进包里就变成了
+> `app.db.redeem_rules`（不存在）→ 兑换码核销必挂。上一轮刚把护栏扩成"扫 app 下所有子包"，
+> 这次 `pytest` 一跑 `RelativeImportTests` 就直接报了出来，没等 curl 冒烟。
+> 这也说明上轮把护栏从"只扫 routers"扩成"扫所有子包"是值得的。
+
+真机验证（不是只跑单测）：拆完重新起后端，用 `customer@demo.local` 真提交了一条 35 字文案渲染 ——
+`623c269c3caf`：`pending → running → done`，59.65 秒机时、329 KB 成片，
+账单 `charged 1 / cost ¥0.0135 / price ¥0.0675`，余额 72 → 71；
+队列（`claim_next_task` 的 `BEGIN IMMEDIATE`）、任务状态机、结算落库都走的新包。
+
+### 拆运营管理端：`admin_console.py` 1643 行 → `app/admin/` 包（本轮）
+
+上一轮拆完用户端入口，运营后台还是 1643 行的单文件：概览/用户/订单/任务/兑换码/配额/2FA/规则/定价/导出
+十来个页面挤在一起。本轮按**后台页面**拆开，同样是纯机械动作，URL 与行为零变化：
+
+| 拆分后 | 内容 | 行数 |
+|---|---|---|
+| `app/admin/core.py` | `admin_app`、页面骨架 `_page`、HTML 转义、金额/时间格式化、CSV 拼装、CSS | 204 |
+| `app/admin/pages_auth.py` | 登录 / 登出 | 82 |
+| `app/admin/pages_overview.py` | 概览 / 系统状态 / 渠道统计 / 5 个 CSV 导出 | 286 |
+| `app/admin/pages_users.py` | 用户列表、积分增减与设定、封禁/解封 | 128 |
+| `app/admin/pages_orders.py` | 订单、退款、补单 | 91 |
+| `app/admin/pages_tasks.py` | 任务、重跑、删除（含真人口播不许重跑的守卫） | 145 |
+| `app/admin/pages_redeem.py` | 兑换码与规则 | 160 |
+| `app/admin/pages_quota.py` | 并发配额（默认 / 套餐 / 单账号） | 177 |
+| `app/admin/pages_security.py` | 2FA 设置 | 103 |
+| `app/admin/pages_rules.py` | 对话规则 / 积分规则 / 成本定价 | 366 |
+| `app/admin/__init__.py` | 访问守卫中间件（角色/2FA）、CSRF 与安全头挂载、`mount()` | 115 |
+| `app/admin_console.py` | 兼容外壳：只剩 10 行，`from app.admin import ...`（老导入不受影响） | 10 |
+
+**怎么保证"零变化"**：拆分前从 AST 扫出全部 47 条 `@admin_app.<method>("path")` 路由，拆完逐条比对一致
+（`tests/test_routes_split.py` 里固化成快照）；再把 62 个函数体逐字对比 —— 机械搬运部分一行未改，
+本轮只动了下面这三处（两处相对导入 + 一处重跑守卫）。
+
+> **如实说明（同一个坑踩了第二次）**：上一轮拆 `main.py` 时踩过"函数体里 `from . import x` 在搬家后指向了
+> 另一个包"。这轮又踩了两次，而且都是**管理端自己发现的**：
+> - `from . import pipeline`（重跑任务）→ `app.admin.pipeline` 不存在 → **重跑直接 500**；
+> - `from .payment import CREDIT_PACKAGES`（配额页）→ 被 `except Exception: return []` 吞掉 →
+>   配额页静默显示"没有可用套餐"，**页面上看不出是代码坏了**（已改成把原因打印出来）。
+>
+> 所以这次把 15 轮那条护栏从"只扫 `app/routers`"扩成**扫 `app/` 下所有子包**，并验证过：把 `..` 改回 `.`
+> 会立刻变红。教训是护栏写窄了，等于没写。
+
+顺带修掉一个真实的小 bug：**真人口播任务的重跑**以前会照原样新建一条文案任务，然后必然失败
+（`未注册的风格: talking_head`），白占队列还让人以为系统坏了。现在直接拒绝并在任务页给出原因，
+列表里也不再显示"重跑"按钮（有测试守着）。
+
+自测：`backend/tests/test_routes_split.py` 扩到 13 条 —— 用户端 40 条路由快照 + **管理端 47 条路由快照** +
+路由模块归属 + 子包相对导入健全性 + 登录页真渲染 + 兼容外壳仍可导入。
+
 ### 积分按真实成本定价（动态定价，本轮）
 
 以前的规则是运营在管理端填一个固定单价：**30 秒口播和 5 分钟图解扣一样多积分** —— 长视频是亏的，

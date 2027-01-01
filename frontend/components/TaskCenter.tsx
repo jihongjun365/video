@@ -42,6 +42,11 @@ function TaskCard({ task, highlight }: { task: TaskView; highlight?: boolean }) 
           {task.billing.note && <span className="warn-text">{task.billing.note}</span>}
         </div>
       )}
+      {task.media_expired && (
+        <div className="inline-error">
+          成片已过期：文件按保留期清理了（任务记录与账单仍保留）。需要长期保存的话，请在下一次生成后及时下载。
+        </div>
+      )}
       {task.status === "done" && task.video_url && (
         <div style={{ marginTop: 8 }}>
           <div className="task-actions">
