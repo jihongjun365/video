@@ -232,6 +232,58 @@ class AdminRouteTableTests(unittest.TestCase):
         self.assertEqual(admin_console.e("<b>"), "&lt;b&gt;")
 
 
+class DbPackageTests(unittest.TestCase):
+    """
+    数据层拆包（第 18 轮：app/db.py 1005 行 → app/db/ 目录）后的护栏。
+
+    最关键的一条是"patch 还能不能被吃到"：全仓库有 20+ 处
+    `patch.object(db, "DB_PATH" | "active_task_count" | ...)`，只要包没有再导出这些名字，
+    patch 会静静地作用在一个没人用的对象上 —— 测试全绿，实际上全在写开发库。
+    """
+
+    def test_public_names_are_reexported(self):
+        from app import db
+
+        for name in ("DB_PATH", "DEFAULT_FREE_CREDITS", "get_conn", "init_db", "create_user",
+                     "active_task_count", "claim_next_task", "admin_stats", "redeem_code",
+                     "get_settings", "log_admin_action"):
+            self.assertTrue(hasattr(db, name), f"app.db 少了 {name}")
+        self.assertTrue(callable(db.get_conn))
+        self.assertTrue(db.__file__.endswith(os.path.join("app", "db", "__init__.py")))
+
+    def test_init_module_declares_no_logic(self):
+        """包的 __init__ 只做常量 + 再导出，不该再长出函数来"""
+        app_db = os.path.join(BACKEND_DIR, "app", "db")
+        with open(os.path.join(app_db, "__init__.py"), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        funcs = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+        self.assertEqual(funcs, [], f"app/db/__init__.py 里出现了函数定义：{funcs}")
+        self.assertLess(len(open(os.path.join(app_db, "__init__.py"), encoding="utf-8").readlines()), 200)
+
+    def test_db_path_patch_redirects_connections(self):
+        """patch.object(db, "DB_PATH") 必须真的换库（否则测试会写脏开发库）"""
+        from app import db
+
+        tmpdir = tempfile.mkdtemp(prefix="db-patch-")
+        original = db.DB_PATH
+        try:
+            with mock.patch.object(db, "DB_PATH", os.path.join(tmpdir, "patch.db")):
+                db.init_db()
+                db.create_user("patch-check@example.com", "x$y")
+                with db.get_conn() as conn:
+                    got = conn.execute("SELECT email FROM users").fetchall()
+                self.assertEqual([r["email"] for r in got], ["patch-check@example.com"])
+                self.assertTrue(os.path.exists(os.path.join(tmpdir, "patch.db")))
+        finally:
+            db.DB_PATH = original
+
+    def test_function_patch_is_honored(self):
+        from app import db
+
+        with mock.patch.object(db, "active_task_count", return_value=4242):
+            self.assertEqual(db.active_task_count(), 4242)
+
+
 class RelativeImportTests(unittest.TestCase):
     """
     `from . import x` 在子包里必须是「本包.x」，跨到 app.* 得写 `..`。

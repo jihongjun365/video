@@ -15,6 +15,9 @@ backend/
     admin/             运营管理端（/admin）按页面拆分：core + pages_auth/overview/users/
                        orders/tasks/redeem/quota/security/rules + 访问守卫与 mount
     admin_console.py   兼容外壳：from app.admin import mount / admin_app / COOKIE_NAME / e
+    db/                SQLite 数据层，按领域拆包：core（连接/建表）+ users / tasks / queue /
+                       orders / ops / settings / codes / stats；__init__ 再导出全部函数，
+                       DB_PATH 留在包上（测试 patch.object(db, "DB_PATH") 靠这一点）
     pipeline.py         任务编排：文案->分镜->TTS->渲染->导出->质检
     script_builder.py   文案拆分场景 + 字幕时间戳估算（MVP简化方案，见文件内注释）
     styles.py            风格注册表（StylePack），新增风格只需改这个文件

@@ -364,6 +364,44 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 > 如实说明：队列直接用 SQLite 实现，没有引入 Redis/RQ（少一个中间件少一处故障点，单机够用）。
 > 沙盒只验证了单 worker 全链路与线程级并发领取；多容器真实压测还没做，扩到多机建议换 Redis。
 
+### 拆数据层：`db.py` 1005 行 → `app/db/` 包（紧随其后）
+
+管理端拆完，最后一块巨型文件是数据层：`db.py` 1005 行，注册/额度/任务状态机/渲染队列/订单/运营操作/
+设置/兑换码/看板聚合全挤在一个文件里。同样按领域机械拆包，**对外接口一个都没变**：
+
+| 拆分后 | 内容 | 行数 |
+|---|---|---|
+| `app/db/core.py` | `get_conn`、`init_db`（建表 + `ALTER TABLE` 补列）、`stale_task_seconds` | 160 |
+| `app/db/users.py` | 注册/查询/扣退积分/封禁/改额度/最近已购套餐 | 107 |
+| `app/db/tasks.py` | 任务记录 + `task_states` 状态机、heartbeat、卡死清理与退款、用量统计 | 289 |
+| `app/db/queue.py` | 渲染队列：入队 / `claim_next_task`（`BEGIN IMMEDIATE`）/ 释放 / 统计 | 88 |
+| `app/db/orders.py` | 订单与支付、运营退款/补单 | 75 |
+| `app/db/ops.py` | 审计日志、删除任务、渠道统计 | 69 |
+| `app/db/settings.py` | 运行期可改设置（定价、积分规则、配额…） | 29 |
+| `app/db/codes.py` | 兑换码：生成、核销、记录 | 82 |
+| `app/db/stats.py` | 运营看板聚合 + 各列表分页查询 | 119 |
+| `app/db/__init__.py` | 常量 `DB_PATH` / `DEFAULT_FREE_CREDITS` + 把 54 个函数全部再导出 | 153 |
+
+零变化怎么保证：54 个函数逐字比对，只有 4 处**有意**改动 —— 3 处把 `sqlite3.connect(DB_PATH)`
+换成 `sqlite3.connect(_db_path())`（见下）、1 处相对导入从 `.` 改成 `..`。
+
+> **`DB_PATH` 为什么故意"绕一圈"取值**：全仓库有 20+ 处 `patch.object(db, "DB_PATH", 临时目录)`，
+> 靠它让测试不写脏开发库。拆包之后如果 `core.py` 在导入时就把路径固定成自己的模块变量，
+> 那些 patch 会作用在一个没人读的属性上 —— **测试全绿，实际全在写开发库**。
+> 所以常量留在包里，`core._db_path()` 每次调用现取，两条专门的测试盯着这件事
+> （`DbPackageTests`：patch 之后 `init_db()` 必须真的建在临时目录里）。
+
+> **相对导入的坑第三次出现，这次是护栏自己抓住的**：`db/codes.py` 里原有的
+> `from . import redeem_rules` 在 `app/db.py` 时代指 `app.redeem_rules`，搬进包里就变成了
+> `app.db.redeem_rules`（不存在）→ 兑换码核销必挂。上一轮刚把护栏扩成"扫 app 下所有子包"，
+> 这次 `pytest` 一跑 `RelativeImportTests` 就直接报了出来，没等 curl 冒烟。
+> 这也说明上轮把护栏从"只扫 routers"扩成"扫所有子包"是值得的。
+
+真机验证（不是只跑单测）：拆完重新起后端，用 `customer@demo.local` 真提交了一条 35 字文案渲染 ——
+`623c269c3caf`：`pending → running → done`，59.65 秒机时、329 KB 成片，
+账单 `charged 1 / cost ¥0.0135 / price ¥0.0675`，余额 72 → 71；
+队列（`claim_next_task` 的 `BEGIN IMMEDIATE`）、任务状态机、结算落库都走的新包。
+
 ### 拆运营管理端：`admin_console.py` 1643 行 → `app/admin/` 包（本轮）
 
 上一轮拆完用户端入口，运营后台还是 1643 行的单文件：概览/用户/订单/任务/兑换码/配额/2FA/规则/定价/导出

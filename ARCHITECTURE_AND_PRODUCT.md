@@ -169,4 +169,7 @@
 5. 真人口型同步尚未接入（「人像口播」已如实改名为静态贴图）；快手/视频号解析未实现
 6. 巨型文件仍在收尾：`main.py` 已拆成装配 + `app/routers/*`（7 个模块 + `deps.py`，40 条路由快照比对一致），
    `admin_console.py`（1643 行）已拆成 `app/admin/` 包（10 个页面模块 + `core`，47 条管理端路由快照一致，
-   保留 `admin_console` 兼容外壳）；**`db.py`（1000+ 行）是最后一块没拆的**，另需补 `schema_version` 迁移机制
+   保留 `admin_console` 兼容外壳）；`db.py`（1005 行）已拆成 `app/db/` 包（9 个领域模块，54 个函数逐字保留，
+   `DB_PATH` 留在包上以免破坏测试的 `patch.object`）。巨型文件到此全部拆完，剩下的技术债是：
+   `schema_version` 迁移机制（现在靠 `init_db()` 里逐条 `ALTER TABLE` 兜底）、源片/成片自动过期，
+   以及 `tests/test_p0_p1_p2.py` 还在写开发库（会往队列里留 pending 残留，冒烟前得清）
