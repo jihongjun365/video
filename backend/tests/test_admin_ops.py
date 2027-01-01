@@ -221,5 +221,39 @@ class AdminOpsTests(unittest.TestCase):
         self.assertEqual(db.list_admin_actions(1)[0]["admin_email"], ADMIN_EMAIL)
 
 
+class RerunGuardTests(unittest.TestCase):
+    """真人口播任务不支持重跑：它的输入是用户原片，不是文案（以前会新建一条必失败的任务）"""
+
+    def setUp(self):
+        from tests.admin_helper import CsrfTestClient, login_admin
+        self.admin_email = "rerun-guard-admin@example.com"
+        self.user = db.get_user_by_email("rerun-guard@example.com") or db.create_user(
+            "rerun-guard@example.com", auth.hash_password("test123456"))
+        # 共享开发库：同一邮箱可能已被上一次运行创建过
+        db.get_user_by_email(self.admin_email) or db.create_user(
+            self.admin_email, auth.hash_password("test123456"))
+        self.env = patch.dict(os.environ, {"ADMIN_EMAILS": self.admin_email}, clear=False)
+        self.env.start()
+        self.client = CsrfTestClient(app)
+        login_admin(self.client, self.admin_email, "test123456")
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_talking_head_task_is_not_rerun(self):
+        task_id = f"th{uuid.uuid4().hex[:10]}"
+        db.create_task_state(task_id)
+        db.record_generation_task(task_id, self.user["id"], "[真人口播] a.mp4", "talking_head", credits_used=1)
+        before = self._task_count()
+        res = self.client.post(f"/admin/tasks/{task_id}/rerun", follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertIn("notice=talking_head", res.headers["location"])
+        self.assertEqual(self._task_count(), before, "不该为真人口播任务新建文案任务")
+
+    def _task_count(self) -> int:
+        with db.get_conn() as conn:
+            return conn.execute("SELECT COUNT(*) AS c FROM task_states").fetchone()["c"]
+
+
 if __name__ == "__main__":
     unittest.main()

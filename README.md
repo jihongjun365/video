@@ -364,6 +364,46 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 > 如实说明：队列直接用 SQLite 实现，没有引入 Redis/RQ（少一个中间件少一处故障点，单机够用）。
 > 沙盒只验证了单 worker 全链路与线程级并发领取；多容器真实压测还没做，扩到多机建议换 Redis。
 
+### 拆运营管理端：`admin_console.py` 1643 行 → `app/admin/` 包（本轮）
+
+上一轮拆完用户端入口，运营后台还是 1643 行的单文件：概览/用户/订单/任务/兑换码/配额/2FA/规则/定价/导出
+十来个页面挤在一起。本轮按**后台页面**拆开，同样是纯机械动作，URL 与行为零变化：
+
+| 拆分后 | 内容 | 行数 |
+|---|---|---|
+| `app/admin/core.py` | `admin_app`、页面骨架 `_page`、HTML 转义、金额/时间格式化、CSV 拼装、CSS | 204 |
+| `app/admin/pages_auth.py` | 登录 / 登出 | 82 |
+| `app/admin/pages_overview.py` | 概览 / 系统状态 / 渠道统计 / 5 个 CSV 导出 | 286 |
+| `app/admin/pages_users.py` | 用户列表、积分增减与设定、封禁/解封 | 128 |
+| `app/admin/pages_orders.py` | 订单、退款、补单 | 91 |
+| `app/admin/pages_tasks.py` | 任务、重跑、删除（含真人口播不许重跑的守卫） | 145 |
+| `app/admin/pages_redeem.py` | 兑换码与规则 | 160 |
+| `app/admin/pages_quota.py` | 并发配额（默认 / 套餐 / 单账号） | 177 |
+| `app/admin/pages_security.py` | 2FA 设置 | 103 |
+| `app/admin/pages_rules.py` | 对话规则 / 积分规则 / 成本定价 | 366 |
+| `app/admin/__init__.py` | 访问守卫中间件（角色/2FA）、CSRF 与安全头挂载、`mount()` | 115 |
+| `app/admin_console.py` | 兼容外壳：只剩 10 行，`from app.admin import ...`（老导入不受影响） | 10 |
+
+**怎么保证"零变化"**：拆分前从 AST 扫出全部 47 条 `@admin_app.<method>("path")` 路由，拆完逐条比对一致
+（`tests/test_routes_split.py` 里固化成快照）；再把 62 个函数体逐字对比 —— 机械搬运部分一行未改，
+本轮只动了下面这三处（两处相对导入 + 一处重跑守卫）。
+
+> **如实说明（同一个坑踩了第二次）**：上一轮拆 `main.py` 时踩过"函数体里 `from . import x` 在搬家后指向了
+> 另一个包"。这轮又踩了两次，而且都是**管理端自己发现的**：
+> - `from . import pipeline`（重跑任务）→ `app.admin.pipeline` 不存在 → **重跑直接 500**；
+> - `from .payment import CREDIT_PACKAGES`（配额页）→ 被 `except Exception: return []` 吞掉 →
+>   配额页静默显示"没有可用套餐"，**页面上看不出是代码坏了**（已改成把原因打印出来）。
+>
+> 所以这次把 15 轮那条护栏从"只扫 `app/routers`"扩成**扫 `app/` 下所有子包**，并验证过：把 `..` 改回 `.`
+> 会立刻变红。教训是护栏写窄了，等于没写。
+
+顺带修掉一个真实的小 bug：**真人口播任务的重跑**以前会照原样新建一条文案任务，然后必然失败
+（`未注册的风格: talking_head`），白占队列还让人以为系统坏了。现在直接拒绝并在任务页给出原因，
+列表里也不再显示"重跑"按钮（有测试守着）。
+
+自测：`backend/tests/test_routes_split.py` 扩到 13 条 —— 用户端 40 条路由快照 + **管理端 47 条路由快照** +
+路由模块归属 + 子包相对导入健全性 + 登录页真渲染 + 兼容外壳仍可导入。
+
 ### 积分按真实成本定价（动态定价，本轮）
 
 以前的规则是运营在管理端填一个固定单价：**30 秒口播和 5 分钟图解扣一样多积分** —— 长视频是亏的，
