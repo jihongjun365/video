@@ -126,6 +126,37 @@ def get_history_retention_days() -> int:
     return max(0, value)
 
 
+def get_output_retention_days() -> int:
+    """
+    成片保留天数（默认 90，`OUTPUT_RETENTION_DAYS` 可调，0 表示不自动清理）。
+
+    成片是用户的历史资产，所以默认给得很宽（一个季度）。但磁盘不是无限的：一条 1 分钟
+    成片约 1~3 MB，日更 100 条一年就是 70 GB 量级，单机部署迟早撑爆。
+    过期清理只删文件、不删记录：任务列表里照样能看到这条历史，只是标成「成片已过期」。
+    羊毛出在羊身上 —— 想长期保存的用户应该在到期前自己下载（产品侧的历史页就是这么写的）。
+    """
+    return _days("OUTPUT_RETENTION_DAYS", 90)
+
+
+def get_source_retention_days() -> int:
+    """
+    源片（真人口播上传的原片）保留天数（默认 7，`SOURCE_RETENTION_DAYS` 可调，0 表示不清理）。
+
+    源片给的保留期比成片短得多，理由：它是用户的原始素材（可能是别人的脸和声音），
+    长期躺在服务器上只有风险没有收益；而重跑/再剪通常在上传后当天就完成。
+    清理前会跳过「仍有排队/渲染中的任务在用这个源片」的情况。
+    """
+    return _days("SOURCE_RETENTION_DAYS", 7)
+
+
+def _days(env: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(env, str(default)))
+    except ValueError:
+        return default
+    return max(0, value)
+
+
 def get_max_active_tasks_per_user() -> int:
     """
     单个用户同时排队/渲染的任务上限（默认 10，与批量生成单次上限一致）。

@@ -272,6 +272,10 @@ def get_task(task_id: str, current_user: dict = Depends(get_current_user)):
         template_id=generation.get("template_id"),
         # 动态定价账单：预扣多少、实际多少、退了/补了多少、钱花在哪（前端直接展示，不用再猜）
         billing=(task.get("usage") or {}).get("settlement"),
+        # 媒体过期：文件已被按保留期清理，任务记录还在 —— 前端要明说"成片已过期"，
+        # 而不是显示一个点了 404 的播放按钮（保留期见 OUTPUT_RETENTION_DAYS / SOURCE_RETENTION_DAYS）
+        media_expired=bool(task.get("media_expired_at")),
+        media_expired_at=task.get("media_expired_at"),
     )
 
 
@@ -324,6 +328,7 @@ def get_history(limit: int = Query(20, ge=1, le=200), current_user: dict = Depen
             "created_at": t["created_at"],
             "video_url": video_url,
             "billing": t.get("billing"),   # 动态定价账单（预扣/实扣/退补），见 pricing.settle_task
+            "media_expired": bool(t.get("media_expired_at")),   # 成片已按保留期清理（见 expire_media.py）
         })
     return {"history": results}
 

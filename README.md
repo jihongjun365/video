@@ -364,6 +364,51 @@ Pillow 的 `textlength()`（内部 `FreeTypeFont.getlength()`）遇到含 `\n` �
 > 如实说明：队列直接用 SQLite 实现，没有引入 Redis/RQ（少一个中间件少一处故障点，单机够用）。
 > 沙盒只验证了单 worker 全链路与线程级并发领取；多容器真实压测还没做，扩到多机建议换 Redis。
 
+### 数据库版本迁移 + 源片/成片过期（本轮）
+
+两件「平时感觉不到、出事时全靠它」的事。
+
+**① 迁移有了版本号**：以前 `init_db()` 结尾是四段手写的「`PRAGMA table_info` 看列在不在 → 不存在就 ALTER」。
+只做加法够用，但说不清三件事：库到底是什么版本、改动有没有先后、想改列名/类型（SQLite 要重建表）时能怎么办。
+现在迁移是**有序列表 + 版本号**，版本存在 SQLite 自带的 `PRAGMA user_version` 里（不额外建表，随事务原子提交）：
+
+| 版本 | 内容 |
+|---|---|
+| #1 | `generation_tasks` 补 `mode_id` / `template_id` / `credits_used` |
+| #2 | `task_states` 补 `payload_json` / `claimed_by` / `stage` |
+| #3 | `task_states` 补 `usage_json`（用量与账单） |
+| #4 | `users.banned` + `orders` 售后字段 |
+| #5 | `task_states` 补 `media_expired_at`（本轮新增，媒体过期用） |
+
+- 每条迁移**必须幂等**：老库 `user_version=0` 但列早就被旧 ALTER 补过，跑一遍等于什么都没改再打上版本号；
+  不幂等的话第一次升级就会在「列已存在」上炸掉（有专门的测试盯这条）。
+- 跑迁移用 `BEGIN IMMEDIATE`：**跑迁移 + 写版本号在一个事务里**，中途崩溃不会留下"列加了但版本号没写"的状态。
+- 启动日志会说话：`[startup] 数据库 schema=v5/5（已最新）`，管理端「系统状态」页也能看到版本与待应用迁移。
+
+**② 源片/成片有了保留期**（`OUTPUT_RETENTION_DAYS` 默认 90 天、`SOURCE_RETENTION_DAYS` 默认 7 天，0 = 不自动清理）：
+
+| 对象 | 位置 | 处理 |
+|---|---|---|
+| 成片 | `storage/<task_id>/` | 目录整体删除（含中间音频），`video_path` 置空 + 记 `media_expired_at` |
+| 源片 | `storage/talking_head/<source_id>/` | 目录删除（用户原片，保留期更短） |
+| `pending`/`running` 的任务 | — | **不碰**（删了 worker 写不出来，任务必失败） |
+| 仍被排队/渲染中任务引用的源片 | — | **不碰**（正在读这个文件） |
+
+- 任务记录、账单**一行都不删**：用户历史里照样能看到"这条跑过、扣了几分"，只是标「成片已过期」。
+- 三处入口：启动时自动跑一次、`python -m app.expire_media [--dry-run] [--kind source|output]`、
+  管理端「系统状态」页的一键按钮（写审计）。
+- 接口跟着诚实：`GET /api/tasks/{id}` 与 `GET /api/history` 新增 `media_expired`，前端把播放按钮换成
+  「成片已过期，文件按保留期清理了」的提示 —— 不给人一个点了 404 的按钮。
+
+**③ 测试不再写开发库**：`tests/conftest.py` 给整轮测试挂了一份临时库（session 级 patch `db.DB_PATH`）。
+以前跑一轮测试会在开发库里留几百条 `pending`（带着刚写的心跳、不算卡死）→ **占满队列**，
+本地点「生成」直接 429，得先手动清库才能冒烟。现在开发库只留给手动冒烟：
+连跑两轮全量测试，开发库 `task_states` / `users` 行数**一行没变**（3082 / 363）。
+
+真机验证：`/admin/system` 显示 `数据库版本 5 / 目标 5`、媒体占用「成片 196 个 32.5 MB / 源片 10 个 1.6 MB」；
+造一条 200 天前的成片 `storage/expiretest01/` 跑 CLI —— dry-run 报「将删除 1 个」，真跑后目录消失、
+记录仍在且 `video_path=null`、`media_expired_at` 有值。
+
 ### 拆数据层：`db.py` 1005 行 → `app/db/` 包（紧随其后）
 
 管理端拆完，最后一块巨型文件是数据层：`db.py` 1005 行，注册/额度/任务状态机/渲染队列/订单/运营操作/

@@ -32,7 +32,7 @@ def list_user_tasks(user_id: str, limit: int = 20) -> list[dict]:
     """
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT g.*, s.status, s.error, s.usage_json FROM generation_tasks g "
+            "SELECT g.*, s.status, s.error, s.usage_json, s.media_expired_at FROM generation_tasks g "
             "LEFT JOIN task_states s ON g.task_id = s.task_id "
             "WHERE g.user_id = ? ORDER BY g.created_at DESC LIMIT ?",
             (user_id, limit),
@@ -287,3 +287,54 @@ def recent_usage(limit: int = 500) -> list[dict]:
         if isinstance(usage, dict):
             out.append({"task_id": row["task_id"], **usage})
     return out
+
+
+def media_task_index() -> dict[str, dict]:
+    """
+    给媒体过期清理用：task_id → {status, video_path, payload_json, media_expired_at}。
+
+    只读一次全表比"每个目录查一次库"快得多（沙盒里 storage 下有两百个任务目录）。
+    """
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT task_id, status, video_path, payload_json, media_expired_at FROM task_states"
+        ).fetchall()
+    return {row["task_id"]: dict(row) for row in rows}
+
+
+def active_source_ids() -> set[str]:
+    """仍被排队/渲染中任务占用的源片 ID（过期清理要跳过它们，否则正在跑的任务会读不到文件）"""
+    ids: set[str] = set()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT payload_json FROM task_states WHERE status IN ('pending', 'running')"
+        ).fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except ValueError:
+            continue
+        source_id = payload.get("source_id")
+        if source_id:
+            ids.add(str(source_id))
+    return ids
+
+
+def mark_media_expired(task_id: str, cleared_video_path: str | None = None) -> None:
+    """
+    标记某个任务/源片的媒体已被清理：记时间戳，成片的 video_path 一并置空。
+
+    记录本身一行都不删 —— 用户的历史列表要能看到"这条跑过、花了多少钱"，只是没有视频文件了。
+    """
+    with get_conn() as conn:
+        if cleared_video_path is None:
+            conn.execute(
+                "UPDATE task_states SET media_expired_at = ? WHERE task_id = ?",
+                (time.time(), task_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE task_states SET media_expired_at = ?, video_path = NULL "
+                "WHERE task_id = ? AND video_path = ?",
+                (time.time(), task_id, cleared_video_path),
+            )

@@ -171,6 +171,7 @@ ADMIN_ROUTES = [
     ("POST", "/redeem/rules", "save_redeem_rules"),
     ("POST", "/security/disable", "disable_2fa"),
     ("POST", "/security/enable", "enable_2fa"),
+    ("POST", "/system/expire-media", "expire_media_now"),
     ("POST", "/system/reap-tasks", "reap_tasks"),
     ("POST", "/tasks/{task_id}/delete", "delete_task"),
     ("POST", "/tasks/{task_id}/rerun", "rerun_task"),
@@ -197,7 +198,7 @@ class AdminRouteTableTests(unittest.TestCase):
     def test_admin_route_count(self):
         from app.admin import admin_app
 
-        self.assertEqual(sum(1 for r in admin_app.routes if isinstance(r, APIRoute)), 47)
+        self.assertEqual(sum(1 for r in admin_app.routes if isinstance(r, APIRoute)), 48)
 
     def test_admin_routes_live_in_admin_package(self):
         """路由定义只能出现在 app/admin/*，别再往单个大文件里堆"""

@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from .. import (
     content_moderation,
     db,
+    expire_media,
     tts,
 )
 from .core import (
@@ -132,6 +133,28 @@ def system_page(request: Request):
         kv("APP_ENV", os.environ.get("APP_ENV", "development")),
         kv("管理员白名单", ", ".join(sorted(_admin_emails())) or "（空）"),
     ])
+    media_retention = expire_media.retention()
+    media_stats = expire_media.media_stats()
+    expired_now = expire_media.stats()
+    schema = db.schema_info()
+    schema_rows = "".join([
+        kv("数据库版本", f"{schema['version']} / 目标 {schema['target']}"),
+        kv("待应用迁移", "、".join(f"#{m['version']} {m['description']}" for m in schema["pending"]) or "无"),
+        kv("媒体保留期", (
+            f"成片 {media_retention['output_days']} 天 / 源片 {media_retention['source_days']} 天"
+            "（0 表示不自动清理，环境变量 OUTPUT_RETENTION_DAYS / SOURCE_RETENTION_DAYS 可调）"
+        )),
+        kv("媒体占用", (
+            f"成片 {media_stats['output_files']} 个 {media_stats['output_bytes'] / 1048576:.1f} MB / "
+            f"源片 {media_stats['source_files']} 个 {media_stats['source_bytes'] / 1048576:.1f} MB"
+        )),
+    ])
+    media_note = (
+        f'<div class="ok" style="margin-bottom:12px">上次清理：删除成片 {expired_now["outputs_removed"]} 个、'
+        f'源片 {expired_now["sources_removed"]} 个，释放 {expired_now["bytes_freed"] / 1048576:.1f} MB</div>'
+        if expired_now.get("ran_at") else
+        '<div class="note" style="margin-bottom:12px">本进程还没跑过媒体清理（启动时会跑一次）</div>'
+    )
     stale_count = db.count_stale_tasks()
     stale_note = (
         f'<div class="err" style="margin-bottom:12px">发现 {stale_count} 个卡死任务（超过 '
@@ -151,6 +174,20 @@ def system_page(request: Request):
 心跳时限 {db.stale_task_seconds() // 60} 分钟（环境变量 <code>TASK_STALE_SECONDS</code> 可调）；
 渲染中的任务每 60 秒写一次心跳，正常的慢任务不会被误杀。
 </div>
+
+<h2>数据库与存储</h2>
+<table><tbody>{schema_rows}</tbody></table>
+<div class="note" style="margin-top:8px">
+迁移是编号的、幂等的，启动时自动补齐（<code>app/db/migrations.py</code>）；
+版本号存在 SQLite 的 <code>PRAGMA user_version</code> 里，不是靠猜列存不存在。
+</div>
+
+<h2>媒体过期清理</h2>
+{media_note}
+<form class="inline" method="post" action="/admin/system/expire-media">
+  <button class="primary" type="submit">按保留期清理源片/成片</button>
+  <span class="note">只删媒体文件，任务记录与账单保留；清理过的任务在列表里标「已过期」</span>
+</form>
 
 <h2>TTS / 审核配置</h2>
 <table><tbody>{tts_rows}</tbody></table>
@@ -176,6 +213,19 @@ def reap_tasks(request: Request):
     result = db.reap_stale_tasks()
     _audit(admin, "reap_stale_tasks", f"{result['reaped']}个",
            f"退还积分 {result['refunded_credits']}；任务 {','.join(result['task_ids'][:10])}")
+    return _redirect("/admin/system")
+
+
+@admin_app.post("/system/expire-media")
+def expire_media_now(request: Request):
+    """按保留期手动清理源片/成片（启动时也会自动跑一次；只删文件，记录与账单保留）"""
+    admin = _current_admin(request)
+    if not admin:
+        return _redirect("/admin/login")
+    result = expire_media.expire()
+    _audit(admin, "expire_media", f"成片{result['outputs_removed']}/源片{result['sources_removed']}",
+           f"释放 {result['bytes_freed'] / 1048576:.1f} MB；跳过活跃 {result['skipped_active']} 个；"
+           f"保留期 成片{result['output_days']}天/源片{result['source_days']}天")
     return _redirect("/admin/system")
 
 

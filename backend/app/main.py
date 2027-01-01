@@ -26,6 +26,7 @@ from . import (
     config,
     content_moderation,
     db,
+    expire_media,
     media_auth,
     pipeline,
     security_headers,
@@ -134,6 +135,25 @@ try:
         )
 except Exception as _exc:  # 清理失败不能阻塞启动
     print(f"[startup] 历史记录清理失败（忽略）：{_exc}", flush=True)
+
+# 启动时按保留期清理源片/成片：磁盘写满会连带 SQLite 的 WAL 一起挂，比"新视频存不下"严重得多
+try:
+    _expired = expire_media.expire()
+    if _expired["outputs_removed"] or _expired["sources_removed"]:
+        print(
+            f"[startup] 媒体过期清理：成片 {_expired['outputs_removed']} 个、"
+            f"源片 {_expired['sources_removed']} 个，释放 {_expired['bytes_freed'] / 1048576:.1f} MB",
+            flush=True,
+        )
+except Exception as _exc:  # 清理失败不能阻塞启动
+    print(f"[startup] 媒体过期清理失败（忽略）：{_exc}", flush=True)
+
+_schema = db.schema_info()
+print(
+    f"[startup] 数据库 schema=v{_schema['version']}/{_schema['target']}"
+    f"{'（已最新）' if _schema['up_to_date'] else '（有未应用迁移！）'}",
+    flush=True,
+)
 
 print(
     f"[startup] APP_ENV={config.APP_ENV} | moderation_professional="

@@ -128,27 +128,16 @@ def init_db() -> None:
             "ON task_states(status, updated_at)"
         )
 
-        # 兼容已有数据库：按需补充新列
-        existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(generation_tasks)").fetchall()}
-        for col, col_def in (("mode_id", "TEXT"), ("template_id", "TEXT"), ("credits_used", "INTEGER DEFAULT 1")):
-            if col not in existing_cols:
-                conn.execute(f"ALTER TABLE generation_tasks ADD COLUMN {col} {col_def}")
+    # 建完基础表之后交给迁移：补列 / 以后的改表都走 app/db/migrations.py 的编号迁移，
+    # 版本号存在 SQLite 自带的 PRAGMA user_version 里（老库版本号是 0，靠迁移的幂等性追上）。
+    from .migrations import apply_migrations
 
-        state_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_states)").fetchall()}
-        for col, col_def in (
-            ("payload_json", "TEXT"), ("claimed_by", "TEXT"), ("stage", "TEXT"), ("usage_json", "TEXT"),
-        ):
-            if col not in state_cols:
-                conn.execute(f"ALTER TABLE task_states ADD COLUMN {col} {col_def}")
-
-        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "banned" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
-
-        order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
-        for col, col_def in (("refunded_at", "REAL"), ("admin_note", "TEXT"), ("refund_credits_deducted", "INTEGER DEFAULT 0")):
-            if col not in order_cols:
-                conn.execute(f"ALTER TABLE orders ADD COLUMN {col} {col_def}")
+    result = apply_migrations(verbose=False)
+    if result["applied"]:
+        print(
+            f"[db] 数据库版本 {result['from']} → {result['to']}，应用 {len(result['applied'])} 条迁移",
+            flush=True,
+        )
 
 
 def stale_task_seconds() -> int:

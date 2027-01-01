@@ -31,6 +31,14 @@ from .core import (  # noqa: F401
     init_db,
     stale_task_seconds,
 )
+from .migrations import (  # noqa: F401
+    MIGRATIONS,
+    SCHEMA_VERSION,
+    apply_migrations,
+    current_version,
+    pending_versions,
+    schema_info,
+)
 from .ops import (  # noqa: F401
     admin_channel_stats,
     delete_task,
@@ -64,6 +72,7 @@ from .stats import (  # noqa: F401
     admin_stats,
 )
 from .tasks import (  # noqa: F401
+    active_source_ids,
     active_task_count,
     count_stale_tasks,
     create_task_state,
@@ -72,6 +81,8 @@ from .tasks import (  # noqa: F401
     get_user_usage_stats,
     has_active_task_for_source,
     list_user_tasks,
+    mark_media_expired,
+    media_task_index,
     prune_history,
     reap_stale_tasks,
     recent_usage,
@@ -94,6 +105,14 @@ from .users import (  # noqa: F401
 )
 
 __all__ = [
+    "media_task_index",
+    "mark_media_expired",
+    "active_source_ids",
+    "schema_info",
+    "pending_versions",
+    "current_version",
+    "apply_migrations",
+    "SCHEMA_VERSION",
     "DB_PATH",
     "DEFAULT_FREE_CREDITS",
     "active_task_count",

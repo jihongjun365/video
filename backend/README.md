@@ -15,6 +15,9 @@ backend/
     admin/             运营管理端（/admin）按页面拆分：core + pages_auth/overview/users/
                        orders/tasks/redeem/quota/security/rules + 访问守卫与 mount
     admin_console.py   兼容外壳：from app.admin import mount / admin_app / COOKIE_NAME / e
+    db/migrations.py   数据库版本与迁移（PRAGMA user_version + 幂等迁移，启动自动补齐）
+    expire_media.py    源片/成片过期清理（CLI + 启动自动跑 + 管理端一键，保留期见环境变量）
+  tests/conftest.py    测试用临时库（不写开发库 storage/app.db）
     db/                SQLite 数据层，按领域拆包：core（连接/建表）+ users / tasks / queue /
                        orders / ops / settings / codes / stats；__init__ 再导出全部函数，
                        DB_PATH 留在包上（测试 patch.object(db, "DB_PATH") 靠这一点）
