@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type SkillInfo = {
   skill_id: string;
@@ -26,9 +27,9 @@ export default function VideoSkillPanel({
   const [manualMode, setManualMode] = useState(false);
 
   useEffect(() => {
-    fetch("/api/video_skills")
-      .then((r) => r.json())
-      .then((data) => setSkills(data.skills || []));
+    apiFetch("/api/video_skills")
+      .then((data) => setSkills(data.skills || []))
+      .catch(() => setSkills([]));
   }, []);
 
   async function handleExpand() {
@@ -36,13 +37,11 @@ export default function VideoSkillPanel({
     setExpanding(true);
     setPreview(null);
     try {
-      const res = await fetch("/api/expand_skill", {
+      const data = await apiFetch("/api/expand_skill", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ skill_id: selectedSkill, user_input: keywords }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "扩写失败");
       setPreview(data);
     } catch (e: any) {
       alert(e.message);
@@ -114,7 +113,7 @@ export default function VideoSkillPanel({
           <p style={{ fontSize: 13, color: "var(--muted)", margin: "0 0 6px" }}>
             {preview.expanded ? "AI已为你扩写好文案，可以直接使用：" : "【未启用AI扩写】当前只是把你的输入原样返回，建议把文案补充完整后再继续："}
           </p>
-          <div style={{ background: "#0e141b", borderRadius: 10, padding: 12, fontSize: 13, marginBottom: 10 }}>
+          <div style={{ background: "var(--input-bg)", borderRadius: 10, padding: 12, fontSize: 13, marginBottom: 10 }}>
             {preview.script}
           </div>
           <button className="primary" style={{ padding: 10 }} onClick={handleConfirm}>

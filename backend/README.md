@@ -8,7 +8,10 @@
 ```
 backend/
   app/
-    main.py            FastAPI 入口，3个核心接口
+    main.py            FastAPI 入口：只做装配（中间件/异常处理/静态挂载/注册路由）
+    deps.py            登录态与管理员依赖（get_current_user / require_admin）
+    routers/           按产品域拆分的路由：auth_routes / media / talking_head_routes /
+                       catalog / billing / generation / system（拆法见仓库根 README）
     pipeline.py         任务编排：文案->分镜->TTS->渲染->导出->质检
     script_builder.py   文案拆分场景 + 字幕时间戳估算（MVP简化方案，见文件内注释）
     styles.py            风格注册表（StylePack），新增风格只需改这个文件
@@ -48,6 +51,53 @@ uvicorn app.main:app --reload --port 8000
 4. **任务状态存在内存里**：`pipeline.TASKS` 是进程内字典，重启服务会丢失所有任务记录，多进程部署（比如多个 uvicorn worker）也会导致任务状态不一致。这是 MVP 的已知简化，量产前请换成 Redis 存状态、Celery/RQ 做任务队列。
 
 5. **字幕时间戳是估算的**：MVP 版本按"音频总时长 / 字符数"均匀分配每个字的时间戳，不是真正的语音对齐，所以逐词高亮会有轻微的早晚误差。PRD 第八章给了用 faster-whisper 做字级强制对齐的方案，是明确的下一步升级项。
+
+## P0/P1/P2 改造后的接口与运行说明
+
+### 新增/升级接口
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/templates` | 8 个行业模板（话术骨架 + 推荐风格/模式），前端选一次自动配齐 |
+| `GET /api/voices` | 音色目录（中文/粤语/多语种，支持 `VOICE_CATALOG_JSON` 扩展商业音色） |
+| `GET /api/system/status` | 如实返回内容审核/TTS/AI 标识的真实状态，前端据此提示降级 |
+| `GET /api/usage` | 当前用户今日/累计生成次数与余额 |
+| `POST /api/generate/batch` | 一次提交 1–10 条文案，逐条审核、原子扣额度，返回 `task_ids` 与 `rejected` |
+| `POST /api/generate` | 新增可选 `mode_id` / `template_id`；并发队列保护（满了返回 429）；审核失败明确返回 400/503 |
+| `GET /api/tasks/{id}` | 任务状态改为 SQLite 持久化，新增 `tts_provider`/`mode_id`/`template_id`/`ai_disclosure` |
+| `GET /api/history` | 联查持久化状态，服务重启后仍显示 done/failed |
+| `POST /api/extract` | 新增 `structure` 字段：本地启发式结构拆解（非 AI 语义分析）+ 原创提醒 |
+
+### 关键环境变量（见 `.env.example`）
+
+- **内容审核（生产必填）**：`CONTENT_MODERATION_API_URL` / `CONTENT_MODERATION_API_KEY`；
+  网关协议 `POST {"text"}` → `{"pass": bool, "reason"?: str}`，部署方映射到阿里云内容安全/腾讯云天御官方 SDK。
+  开发环境未配置时只做基础格式检查并明确 warning；生产环境未配置或调用失败直接 503（fail-closed）。
+- **商业 TTS**：`TTS_PROVIDER=auto` + `TTS_API_URL`/`TTS_API_KEY`/`TTS_MODEL`/`TTS_VOICE`；
+  降级链：商业网关 → edge-tts → 静音，返回值始终带 `is_real_tts` 与 `provider`。
+- **AI 生成内容标识**：`AI_CONTENT_PROVIDER_NAME` / `AI_CONTENT_PROVIDER_CODE`；
+  全风格显式「AI生成」+ MP4 `-metadata` 隐式标识。国标附录 E 精确字段名需法务上线前核对。
+- **队列保护**：`MAX_CONCURRENT_RENDERS`（默认 2，排队上限按 5 倍且至少 10 推导）。
+
+### 运行测试（不需要 FFmpeg / GPU / 外部密钥）
+
+```bash
+cd backend
+python -m unittest discover -s tests -v
+```
+
+覆盖：两套渲染器显式标识像素级验证、隐式标识元数据与 FFmpeg 参数、审核网关与生产 fail-closed、
+TTS 降级链、持久化状态机与原子批量扣额度、FastAPI 注册/单条/批量/历史/上传闭环。
+
+### 修复的既有缺陷
+
+- 未捕获异常以前返回 Starlette 纯文本 `Internal Server Error`，导致前端 `res.json()` 报
+  `Unexpected token 'I', "Internal S"... is not valid JSON`；现已加全局异常处理器统一返回 JSON
+  `{"detail": "服务器内部错误，请查看后端日志"}` 并在服务端打印堆栈；前端也统一使用
+  `frontend/lib/api.ts` 安全解析非 JSON 响应并显式提示。
+- `POST /api/upload_portrait` 原先缺少 `return`，会导致响应模型校验失败；现已修复。
+- 简单风格生成失败时原先在内部吞掉异常，导致用户被扣额度却不退款；现统一由 `run_pipeline` 处理并退额度。
+- 前端 `page.tsx` 原有 JSX 引号转义错误与 `VideoResult` 类型不匹配（TS 编译失败）；现已修复并通过 `tsc --noEmit`。
 
 ## 已验证但本版本未集成的模块
 

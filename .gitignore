@@ -14,6 +14,8 @@ venv/
 node_modules/
 .next/
 out/
+*.tsbuildinfo
+frontend/next-env.d.ts
 
 # 生成的视频/图片存储目录（不应该进版本控制）
 backend/storage/*
@@ -21,3 +23,15 @@ backend/storage/*
 
 # 系统文件
 .DS_Store
+
+# TinyASR 本地语音识别（二进制与模型不入库，用 scripts/build_tinyasr.sh 生成）
+backend/native/tinyasr/
+backend/native/*.so
+backend/native/*.a
+backend/native/models/
+
+# 中文字体二进制：不入库（体积 10MB+），用 backend/scripts/fetch_cjk_font.py 获取，
+# 或 apt-get install fonts-noto-cjk / 设置 CJK_FONT_PATH
+backend/assets/fonts/*.ttf
+backend/assets/fonts/*.ttc
+backend/assets/fonts/*.otf

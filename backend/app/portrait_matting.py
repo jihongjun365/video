@@ -23,8 +23,8 @@
 """
 import os
 
-from PIL import Image
 import numpy as np
+from PIL import Image
 
 MODEL_PATH = os.environ.get("RVM_MODEL_PATH", os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "models", "rvm_mobilenetv3_fp32.onnx"

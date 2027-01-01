@@ -13,7 +13,6 @@
 可以直接走支付宝/微信支付的网页端扫码支付（俗称"当面付"/"Native支付"），
 对接流程比小程序支付简单。
 """
-import time
 import uuid
 
 from . import db
@@ -44,7 +43,7 @@ def create_order(user_id: str, package_id: str, provider: str = "mock") -> dict:
 def mock_pay(order_id: str) -> bool:
     """
     【仅用于开发/测试环境】模拟支付成功，直接标记订单已支付并发放额度。
-    正式上线前必须删除这个接口的对外暴露（main.py里对应路由要加环境判断或直接删掉），
+    正式上线前必须删除这个接口的对外暴露（app/routers/billing.py 里对应路由要加环境判断或直接删掉），
     否则等于让任何人都能免费"假装付款"拿到额度——这是一个真实的安全隐患，
     不是开发便利，上线前务必处理。
     """

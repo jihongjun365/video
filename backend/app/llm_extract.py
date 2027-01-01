@@ -70,7 +70,16 @@ async def extract_structure(text: str) -> dict | None:
         if not isinstance(data["steps"], list) or not data["steps"]:
             return None
 
-        return data
+        # LLM 输出常带换行/制表（尤其支持返回多行 JSON 的模型），单行排版元素用不了换行符，
+        # Pillow 测量多行文本会直接抛 "can't measure length of multiline text"，这里统一压平
+        from .text_layout import single_line
+
+        return {
+            "headline": single_line(data["headline"]),
+            "key_point": single_line(data["key_point"]),
+            "supporting_point": single_line(data["supporting_point"]),
+            "steps": [single_line(step) for step in data["steps"] if single_line(step)],
+        }
     except Exception:
         # 任何异常（网络、超时、JSON解析失败、API报错）都不让它中断主流程，回退到启发式规则
         return None

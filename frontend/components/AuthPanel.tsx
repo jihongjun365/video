@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export default function AuthPanel({
   onAuthed,
@@ -17,13 +18,11 @@ export default function AuthPanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/auth/${mode === "login" ? "login" : "register"}`, {
+      const data = await apiFetch(`/api/auth/${mode === "login" ? "login" : "register"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "操作失败");
       localStorage.setItem("access_token", data.access_token);
       onAuthed(data.access_token, data.email, data.credits);
     } catch (e: any) {
@@ -45,7 +44,7 @@ export default function AuthPanel({
         onChange={(e) => setEmail(e.target.value)}
         style={{
           width: "100%", padding: 10, marginBottom: 8, borderRadius: 10,
-          border: "1px solid #263140", background: "var(--card-bg)", color: "var(--text)",
+          border: "1px solid var(--line)", background: "var(--card)", color: "var(--text)",
         }}
       />
       <input
@@ -55,10 +54,10 @@ export default function AuthPanel({
         onChange={(e) => setPassword(e.target.value)}
         style={{
           width: "100%", padding: 10, marginBottom: 8, borderRadius: 10,
-          border: "1px solid #263140", background: "var(--card-bg)", color: "var(--text)",
+          border: "1px solid var(--line)", background: "var(--card)", color: "var(--text)",
         }}
       />
-      {error && <p style={{ color: "#ff7b72", fontSize: 13 }}>{error}</p>}
+      {error && <p style={{ color: "var(--danger)", fontSize: 13 }}>{error}</p>}
       <button className="primary" disabled={loading || !email || !password} onClick={handleSubmit}>
         {loading ? "处理中..." : mode === "login" ? "登录" : "注册"}
       </button>

@@ -13,9 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.styles import STYLE_REGISTRY  # noqa: E402
-from app.renderer import render_scene_frame  # noqa: E402
 from app.hyperframes_renderer import render_hyperframes_frame  # noqa: E402
+from app.renderer import render_scene_frame  # noqa: E402
+from app.styles import STYLE_REGISTRY  # noqa: E402
 
 OUT_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),

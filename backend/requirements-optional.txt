@@ -1,0 +1,5 @@
+# 可选依赖：本地离线 TTS（Piper，MIT，免费，不依赖外网）
+# 安装后 TTS_PROVIDER=auto 时它会是 edge-tts 失败后的兜底渠道
+# 体积约 +50MB（onnxruntime），不需要就保持默认不装
+# 安装：docker compose build --build-arg INSTALL_PIPER=1 backend
+piper-tts==1.9.3

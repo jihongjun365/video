@@ -4,6 +4,8 @@ export type StyleInfo = {
   style_id: string;
   name: string;
   description: string;
+  /** 单价由运营在管理端「积分规则」配置，未配置时后端返回默认价 */
+  credits?: number;
 };
 
 export default function StyleSelector({
@@ -37,7 +39,12 @@ export default function StyleSelector({
               (e.target as HTMLImageElement).style.display = "none";
             }}
           />
-          <h3>{s.name}</h3>
+          <h3>
+            {s.name}
+            {typeof s.credits === "number" && (
+              <span className="price-tag">{s.credits} 积分/条</span>
+            )}
+          </h3>
           <p>{s.description}</p>
         </div>
       ))}

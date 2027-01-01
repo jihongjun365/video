@@ -43,8 +43,8 @@
 - **前端**：Next.js（App Router）+ React，纯H5网页应用，移动端优先
 - **后端**：Python + FastAPI
 - **渲染引擎**：Pillow逐帧绘制 + FFmpeg编码（验证过比Remotion/浏览器渲染更轻量，适合当前阶段）
-- **数据**：SQLite（MVP阶段，量产后需升级到PostgreSQL/MySQL）
-- **TTS**：edge-tts（免费，需联网；国内服务器可能需要换成阿里云/火山引擎）
+- **数据**：SQLite（`task_states` 表已持久化任务状态，取代内存字典；量产后仍需升级到 PostgreSQL/MySQL）
+- **TTS**：优先国内商业 TTS 网关 → edge-tts → 静音占位（每步均返回 `is_real_tts` 与 `provider`，不静默降级）
 
 ### 3.2 架构图
 
@@ -54,7 +54,7 @@
 └──────┬──────┘
        │ HTTP (Bearer Token鉴权)
 ┌──────▼──────────────────────────────────────────┐
-│               FastAPI 后端 (main.py)              │
+│      FastAPI 后端 (main.py 装配 + app/routers/)    │
 │  ┌────────────┬────────────┬─────────────────┐  │
 │  │ 用户体系    │  支付/额度   │  内容安全/合规    │  │
 │  │ auth.py    │  payment.py │ content_         │  │
@@ -89,6 +89,8 @@
 | 风格（画面长什么样） | `styles.py` | 新增一个`StylePack`对象 |
 | 创作模式（需要什么素材、怎么计费） | `creation_modes.py` | 新增一个`CreationMode`对象 |
 | 视频技能（文案怎么扩写） | `video_skills.py` | 新增一个`VideoSkill`对象 |
+| 行业模板（话术骨架+推荐风格/模式） | `templates.py` | 新增一个`TemplatePack`对象 |
+| 音色目录（多语种/商业音色） | `voice_catalog.py` | 新增一个`VoiceInfo`对象 |
 
 **不允许**为新增的类型去修改渲染主流程/任务编排主流程代码——如果发现非改不可，说明注册表的字段设计不够用，应该先扩展注册表的字段，而不是在主流程里加`if type == "xxx"`的特殊分支。
 
@@ -112,22 +114,57 @@
 | 快手/视频号提取 | ❌ 未实现 | 没有找到足够可靠的公开解析方法 |
 | 数字人真口型同步 | ❌ 未实现 | 目前"数字人口播"只是静态人像贴图 |
 | 图转视频/图解视频(静态长图)/知识动画 | ❌ 未实现 | 明确标注coming_soon |
+| 积分体系 | ✅ 规则可配置 | 全局/按风格/按创作模式三级单价（模式>风格>默认，0~1000，0=免费），存 `app_settings` 改完即生效；生成按实际单价扣费，失败按实际单价退款；管理端可精确设置用户余额 |
+| 对话规则 | ✅ 管理端可配置 | `/admin/dialog`：语气/平台/字数上限/结尾CTA/表述规范词/附加要求 → 拼进 LLM prompt 并校正生成结果；`/api/scripts/generate` 回传 `rule_issues`；**表述规范词属业务话术，不替代内容审核** |
+| 兑换码规则 | ✅ 管理端可配置 | `/admin/redeem`：默认额度/次数/有效天数/前缀/随机段长度/每人兑换上限；新建码套用默认值，兑换强校验（存在→未过期→未用尽→未重复→未超个人上限），失败 400 可读原因；`GET /api/redeem/rules` 供用户端提示 |
+| 任务队列自愈 | ✅ 已修复 | 渲染每 60s 写心跳；超时（默认 30 分钟，`TASK_STALE_SECONDS`）任务在启动/提交前/管理端手动清理时标记失败并**按实际单价退款**；`active_task_count` 只算有心跳的任务，避免残留行把队列永久占满 |
+| 访问安全 | ⚠️ 已加固但非企业级 | 登录/兑换失败限速（进程内滑动窗口，多机需 Redis/WAF）；`/api/tasks/{id}` 需登录+归属校验；`/storage/*` 走 HMAC 时效签名（默认 6h）；管理端仍无 CSRF token/RBAC/2FA |
+| 管理端 CSRF | ✅ 已加 | 双提交 Cookie + 表单隐藏 token（自动注入全部 POST 表单），登录/退出/退款/改配置等写操作 token 不符一律 403 且不落库；Next 代理全量透传 Set-Cookie |
+| 单用户队列配额 | ✅ 已加 | `MAX_ACTIVE_TASKS_PER_USER`（默认 10）：按账号独立计数，防止一人吃满全局队列；校验顺序 自愈 → 全局上限 → 个人配额，超限提示可再提交几条 |
+| 安全响应头 | ✅ 已加 | 后台/API/静态资源统一 SAMEORIGIN + nosniff + Referrer + Permissions；后台零 JS 故 CSP 收到 `default-src 'none'`；前端 Next 只加 XFO/nosniff/Referrer |
+| 管理端 RBAC | ⚠️ 粗粒度 | `ADMIN_ROLES` 配置 owner/ops/viewer；viewer 只读、ops 不能退款/删除/封禁/重跑/改余额；路径前缀级判断，非资源级 RBAC |
+| 管理端 2FA | ✅ TOTP | `/admin/security` 自助绑定（纯标准库 RFC 6238，±30s 容错）；`ADMIN_2FA_REQUIRED=1` 强制；无恢复码、不防钓鱼 |
+| 分级并发配额 | ✅ 可配置 | 用户特效 > 最近已付套餐 > 默认（1~200），`/admin/quota` 可改；超限提示可再提交几条 |
+| 用户自删视频 | ✅ 已加 | `DELETE /api/tasks/{id}`：归属校验、进行中拒绝、删记录+整目录（不退额度）；前端历史记录带删除按钮 |
+| 用户端主题 | ✅ 5 套（含浅色） | 墨黑/石墨/午夜蓝/深林绿/羊皮色，localStorage + 首屏脚本恢复；浅色主题把硬编码色收进变量、金色压深，关键文字对比度均 ≥4.5:1；运营后台仍固定深色 |
+| 限速后端 | ✅ 可接 Redis | `REDIS_URL` 走 INCR/EXPIRE（多机共享），缺包/连不上自动回退内存；**真实 Redis 未在沙盒验证** |
+| 运营管理端 | ✅ 独立 Python 服务端渲染 | `/admin` 子应用（无 Node 构建）：概览/7日趋势、用户与人工补扣额度、**封禁**、订单**退款/补单**、任务**重跑/删除**、**渠道统计**、兑换码生成、TTS与审核状态、**CSV 导出**、**admin_actions 操作审计**；权限仍为 `ADMIN_EMAILS` 白名单，无 RBAC |
+| 真人口播一键剪辑 | ✅ 剪气口+字幕链路验证过（ASR 未验证） | 纯逻辑 39 项单测；沙盒装静态 FFmpeg 跑通「silencedetect→剪辑计划→真实裁切→烧字幕」：12.00s→8.47s、静音检测误差 ≤1ms、成片底部帧肉眼确认清晰中文；**真实 ASR 未验证**（无模型/原生库，字幕段用 mock 词级时间戳）；`scripts/verify_talking_head.py` 供部署机自检 |
+| 配音(TTS) | ⚠️ 已修复静音降级不透明 | 降级链 商业网关 → edge-tts(7.4.3，支持 Sec-MS-GEC v2) → Piper(离线/MIT) → 静音；失败原因写入 `qc.tts`；`TTS_REQUIRE_REAL=1` 可拒绝产出哑视频；**Piper 真实合成未在开发环境验证** |
+| 本地语音识别(ASR) | ✅ 已接入 TTS 之后 | TinyASR(Apache-2.0，中文 35.5MiB，离线免费)：词级时间戳做**字幕强制对齐**（替掉按字数估算）+ 配音质检（相似度/截断/静音告警，写入 `qc.asr`）；缺原生库时如实降级为 `estimated`；**真实推理未在开发环境验证（无 Rust 工具链）** |
 | 内容安全审核(专业API) | ❌ 未接入 | 只有调用结构占位，无真实SDK调用代码 |
+| AI生成显式标识(全风格) | ✅ 代码与单元验证过 | `renderer.py` 与 `hyperframes_renderer.py` 各自独立绘制「AI生成」并带深色底；像素级测试通过。标识样式/显著度仍需法务按《标识办法》核对 |
+| AI生成元数据隐式标识 | ⚠️ 参数已验证，真实写入待联调 | `ai_disclosure.build_video_metadata` + `ffmpeg_export` 写入 `-metadata`（ai_generated/提供者编码/内容编号/comment JSON）；参数测试通过，真实 MP4 写入需完整 FFmpeg 环境确认，国标附录 E 字段名待法务核对 |
+| 内容安全审核(专业API) | ⚠️ 双路径已实现并测试 | ① 内置官方 SDK 适配器直连腾讯云 TMS / 阿里云内容安全（SDK 免费，腾讯云新用户 3000 条/15 天免费额度可覆盖日产100条试用）；② 兼容自建 HTTP 网关协议；生产环境未配置/失败直接 503 fail-closed；**真实云账号未联调，需部署方自测** |
+| 国内商业 TTS | ⚠️ 网关协议已实现并测试 | `TTS_PROVIDER=auto` 优先 HTTP 商业网关 → edge-tts → 静音，返回 `is_real_tts`/`provider`；**真实供应商接口未联调** |
+| 行业模板 + 批量生成（P1） | ✅ 逻辑与 API 测试通过 | `templates.py` 8 个模板；`/api/generate/batch` 原子批量扣额度、逐条审核；真实渲染端到端仍受沙盒无 FFmpeg 限制 |
+| 任务状态持久化（P0） | ✅ 已实现并测试 | `db.task_states` 取代 `pipeline.TASKS` 内存字典，重启不丢状态、多 worker 可读同一状态 |
+| 多行文案渲染 | ✅ 三层防御 + 探针回归 | Pillow 的 `textlength()` 遇 `\n` 必抛 ValueError。现三层拦：① 入口（`/api/generate`、批量、`batch_factory`、`pipeline.run_task`）走 `text_layout.sanitize_text()`，C0/C1/DEL/U+2028-9/零宽字符全压平；② `measure_width()` 按最长行取宽且 catch-all 兜底，绝不抛；③ 所有 `draw.text` 走 `safe_text()`。`tests/test_multiline_regression.py` 给 Pillow 打探针，漏一个元素就变红 |
+| 中文字体解析 | ✅ 环境变量 / 系统字体 / 自备目录三级 | 优先级 `CJK_FONT_PATH` > 系统字体（Debian fonts-noto-cjk 等）> `backend/assets/fonts/`（不入库，用 `scripts/fetch_cjk_font.py` 获取）；都没有时抛错并给出三条可操作出路。**踩过的坑**：曾放入一个名为 `NotoSansCJK-Bold.ttc`、实际只有 6,253 个拉丁字形的文件，出片中文全是豆腐块（已删除）；现用 `font_renders_cjk()` 做豆腐块检测，`tests/test_font_resolution.py` 守住 |
+| 工程护栏（CI/lint/依赖锁定） | ✅ 本轮新增 | `.github/workflows/ci.yml` 跑后端 `ruff` + `compileall` + 196 单测、前端 `tsc --noEmit`；`backend/pyproject.toml` 只开能判对的 `E4/E7/E9/F/I`（避免数千行格式 diff 淹掉真实修改）；补 `frontend/package-lock.json` 并用 `npm ci`；清理 `.versions/`、`.metadata/`、死组件共 54 个文件 |
+| 写接口鉴权护栏 | ✅ 本轮新增 | `tests/test_api_auth_coverage.py` 遍历所有 `/api` 写方法、递归检查依赖树是否含 `get_current_user`；白名单仅 register/login/alipay-notify，且会校验条目真实存在。本轮据此修掉 `/api/extract` 匿名可用（服务端出站抓第三方页面） |
+| 渲染不阻塞事件循环 | ✅ 本轮修复 | `pipeline` 内 Pillow 逐帧、FFmpeg 编码、音频拼接、ASR 对齐改 `asyncio.to_thread`；回归 `tests/test_pipeline_nonblocking.py`（心跳推进 + 线程名双断言）。**只是不卡，没提高吞吐** |
+| 渲染 worker 化（水平扩展） | ✅ 已实现（可选开启） | `WORKER_MODE=process` 时 API 只入队（`task_states.payload_json`），独立进程 `python -m app.render_worker` 用 `claim_next_task()` 原子领取（`BEGIN IMMEDIATE` 写锁，多 worker 不重复领取）后执行；worker 崩溃的任务由心跳超时自愈回收并退款；`docker compose --profile worker up -d` 启动，`--scale` 扩副本。**默认仍是 inline**（与改造前一致，可随时回滚）。真实多副本尚未在沙盒验证（单机只验证了单 worker 全链路） |
+| 抖音文案结构拆解（P1） | ⚠️ 本地启发式已测试 | `analyze_caption_structure` 返回 `is_heuristic=true` 与原创提醒；真实抖音请求未验证 |
+| 日产100条批量工厂 | ✅ 逻辑与 API 测试通过 | `batch_factory.py` 100 篇确定性模板组合（明确非AI）+ TXT/CSV 导入清洗 + 前端自动分批排产/队列满等待/CSV导出；真实 100 条视频渲染端到端仍受沙盒无 FFmpeg 限制 |
 
 ---
 
 ## 五、商业化状态
 
-- **已具备**：注册登录、支付闭环（mock已验证，支付宝沙盒代码就绪）、兑换码、AI生成内容强制标识、内容安全审核钩子、管理后台数据接口、用户协议/隐私政策草稿、Docker部署配置、生产环境强制安全检查
-- **必须用户自己完成，任何代码都替代不了**：ICP备案、算法备案评估、企业支付商户号申请、法务审核协议文本、专业内容安全服务开通
+- **已具备**：注册登录、支付闭环（mock已验证，支付宝沙盒代码就绪）、兑换码、全风格显式 AI 标识 + 元数据隐式标识链路、内容安全审核网关协议与生产 fail-closed、持久化任务状态、8 个行业模板+批量生成、队列保护、管理后台数据接口、用户协议/隐私政策草稿、Docker部署配置、生产环境强制安全检查
+- **必须用户自己完成，任何代码都替代不了**：ICP备案、算法备案评估、企业支付商户号申请、法务审核协议文本及国标附录 E 元数据字段核对、专业内容安全服务网关接入、商业 TTS 账号与音色授权
+- **UI/流程重构**：单条创作收敛为「01 选内容来源 → 02 编辑文案与成片设置 → 03 任务与成片」三步工作台，`GET /api/bootstrap` 首屏聚合配置，`_resolve_generation_options()` 在后端按模板自动补全推荐风格与创作模式；新增「日产100条」批量工厂，支持 100 篇文案组合/导入 → 自动分批排产 100 条获客视频；充值面板在支付宝已配置时跳真实 `pay_url`，否则仅开发允许 `mock_pay`（详见 `README.md` 末两节）
 - **详见** `DEPLOYMENT.md` 的完整上线检查清单
 
 ---
 
 ## 六、已知的技术债务（优先级排序）
 
-1. SQLite → 正式数据库（PostgreSQL/MySQL）
-2. 内存任务状态(`pipeline.TASKS`) → Redis，支撑多进程部署
-3. 本地文件存储 → 对象存储(OSS/S3) + CDN
-4. 扁平"1次=1额度"计费 → 按`creation_modes.py`里定义的`billing_unit`(per_minute/per_image)实际计费
-5. 场景素材只支持图片，不支持视频（截图要求支持视频+自动静音）
+1. SQLite → 正式数据库（PostgreSQL/MySQL）；任务状态已持久化到 `task_states`，不再依赖内存字典
+2. 本地文件存储 → 对象存储(OSS/S3) + CDN（帧目录已在导出成功后自动清理）
+3. ~~统一"1 次 = 1 额度"计费~~ → 已改为**按实测成本动态定价**（`pricing.py`：机时/配音/存储/出网分项
+   × 倍率 ÷ 积分汇率，提交预扣、跑完多退少补，管理端可切回固定单价；单价由产品方给定，未按云厂商报价核价）
+4. 场景素材只支持图片，不支持视频（截图要求支持视频+自动静音）
+5. 真人口型同步尚未接入（「人像口播」已如实改名为静态贴图）；快手/视频号解析未实现
+6. 巨型文件仍在收尾：`main.py` 已拆成装配 + `app/routers/*`（7 个模块 + `deps.py`，39 条路由快照比对一致，见根 README），`admin_console.py`（1509 行）与 `db.py`（1000+ 行）是下一批候选

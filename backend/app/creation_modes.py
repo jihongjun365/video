@@ -4,16 +4,16 @@
 【核心概念区分，不要和 styles.py 的"风格"混淆】
 - "风格"（StylePack）= 画面长什么样（配色/动画/字体）
 - "创作模式"（CreationMode）= 这次生成需要用户提供什么素材、走什么流程、
-  按什么单位计费 —— 对应截图里"照片口播/动效解说/图转视频/数字人口播/
-  图解视频/知识动画"这一层选择
 
-一个创作模式可以关联多个风格（比如"动效解说"模式下，用户还能选具体是哪种
-视觉风格），这里先做成每个模式对应一个默认风格，简化实现。
+一个创作模式可以关联多个风格，这里先做成每个模式对应一个默认风格，简化实现。
 
-【如实标注，不夸大能力】每个模式的 implementation_status 字段如实反映
-现在到底能不能真的跑出截图里描述的效果，而不是"反正定义了就算实现了"。
+【如实标注，不夸大能力】
+- implementation_status 字段如实反映现在到底能不能真的跑出描述的效果；
+- 计费口径在 MVP 阶段统一为"1 次生成 = 1 额度"（billing_unit="per_generation",
+  credit_rate=1），不再展示未真正执行的 10/20/65 积分每分钟单价，避免误导用户；
+  按分钟/按张差异化计费留作后续商业化升级（见 PRODUCT_ANALYSIS_2026.md）。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -21,12 +21,14 @@ class CreationMode:
     mode_id: str
     name: str
     description: str
-    billing_unit: str          # "per_minute" | "per_image"
-    credit_rate: int           # 对应billing_unit的单价（积分/分钟 或 积分/张）
+    billing_unit: str          # 当前统一 "per_generation"；未来可扩展 "per_minute" | "per_image"
+    credit_rate: int           # 每次生成扣减的额度数
     required_inputs: list[str]  # "text" | "portrait_photo" | "scene_media" | "courseware" | "xiaohongshu_note"
     default_style_id: str | None
     implementation_status: str  # "live" | "partial" | "coming_soon"
     status_note: str            # 如实说明这个模式目前到底能做到什么程度
+    accepts_portrait: bool = False   # 允许把上传人像图传入简单风格渲染（注册表字段，主流程不写 if mode_id）
+    accepts_scene_media: bool = False
 
 
 MODE_REGISTRY: dict[str, CreationMode] = {}
@@ -44,6 +46,8 @@ def list_modes() -> list[dict]:
             "required_inputs": m.required_inputs,
             "implementation_status": m.implementation_status,
             "status_note": m.status_note,
+            "accepts_portrait": m.accepts_portrait,
+            "accepts_scene_media": m.accepts_scene_media,
         }
         for m in MODE_REGISTRY.values()
     ]
@@ -55,78 +59,78 @@ def get_mode(mode_id: str) -> CreationMode:
     return MODE_REGISTRY[mode_id]
 
 
+def is_available(mode: CreationMode) -> bool:
+    return mode.implementation_status in ("live", "partial")
+
+
 # ---------------- 6种模式，对照截图逐一定义 ----------------
 
 register_mode(CreationMode(
     mode_id="motion_explainer",
     name="动效解说",
-    description="场景照片/视频 + 动态字卡，文案逐字保留配音",
-    billing_unit="per_minute", credit_rate=10,
+    description="场景照片 + 动态字卡，文案逐字保留配音",
+    billing_unit="per_generation", credit_rate=1,
     required_inputs=["text", "scene_media"],
     default_style_id="card_host",
     implementation_status="partial",
-    status_note="文案配音+字卡渲染是真实可跑的；但'场景素材上传并作为背景'这个能力本次"
-                "刚实现，用你上传的照片做Ken Burns运镜背景，替代之前自带的渐变色背景。",
+    status_note="文案配音+字卡渲染已跑通；支持上传图片做 Ken Burns 运镜背景，暂不支持视频素材自动静音。",
+    accepts_scene_media=True,
 ))
 
 register_mode(CreationMode(
     mode_id="photo_narration",
     name="照片口播",
-    description="上传人物照片，AI做成口播画面",
-    billing_unit="per_minute", credit_rate=20,
+    description="上传人物照片，合成到动态字卡画面中",
+    billing_unit="per_generation", credit_rate=1,
     required_inputs=["text", "portrait_photo"],
     default_style_id="card_host",
     implementation_status="live",
-    status_note="人像抠图+合成+色调匹配已实现并测试过（见portrait_matting.py），"
-                "真实抠图效果需要你配置RVM模型文件后验证。",
+    status_note="人像抠图+合成+色调匹配已实现；真实抠图效果需配置 RVM 模型文件后验证。",
+    accepts_portrait=True,
 ))
 
 register_mode(CreationMode(
     mode_id="digital_human_narration",
-    name="数字人口播",
-    description="数字人开口说话+动态字卡",
-    billing_unit="per_minute", credit_rate=65,
+    name="人像口播（静态贴图，非口型同步）",
+    description="上传人像照片，以静态立牌形式配合配音与动态字卡生成视频",
+    billing_unit="per_generation", credit_rate=1,
     required_inputs=["text", "portrait_photo"],
     default_style_id="card_host",
     implementation_status="partial",
-    status_note="【如实说明，和截图描述有差距】目前只能做到'人像静态贴图+配音+字幕'，"
-                "不是真正的数字人开口说话/口型同步。真正的数字人需要接入MuseTalk这类"
-                "口型驱动模型（PRD第二章有评估），当前没有GPU环境验证，不建议按这个"
-                "描述对外宣传效果，容易造成用户预期落差。",
+    status_note="【名实相符提示】当前是静态人像贴图+配音+字幕，不是数字人开口说话/口型同步；"
+                "真口型同步需接入专门的唇形驱动模型，本版本没有实现，请勿按拟真数字人效果宣传。",
+    accepts_portrait=True,
 ))
 
 register_mode(CreationMode(
     mode_id="image_to_video",
     name="图转视频",
     description="把小红书图文笔记做成视频",
-    billing_unit="per_minute", credit_rate=15,
+    billing_unit="per_generation", credit_rate=1,
     required_inputs=["xiaohongshu_note"],
     default_style_id=None,
     implementation_status="coming_soon",
-    status_note="尚未实现。需要先做小红书笔记内容解析（类似video_extract.py对抖音的解析思路，"
-                "但目标平台和数据结构都不同），这是一个独立的开发任务，本次没有开工。",
+    status_note="尚未实现。需要先做小红书笔记内容解析，这是一个独立的开发任务，本次没有开工。",
 ))
 
 register_mode(CreationMode(
     mode_id="illustrated_video",
     name="图解视频",
     description="文稿转图解科普长图",
-    billing_unit="per_image", credit_rate=6,
+    billing_unit="per_generation", credit_rate=1,
     required_inputs=["text"],
     default_style_id="hyperframes_explainer",
     implementation_status="coming_soon",
-    status_note="尚未实现。我们的渲染引擎目前只产出视频，没有'单张静态长图'这种输出格式，"
-                "需要新增一条'渲染单帧导出为长图'的流程，技术上可行（复用hyperframes_renderer），"
-                "但本次没有开工。",
+    status_note="尚未实现。当前渲染引擎只产出视频，没有单张静态长图输出格式。",
 ))
 
 register_mode(CreationMode(
     mode_id="knowledge_animation",
     name="知识动画",
     description="学科知识可视化",
-    billing_unit="per_minute", credit_rate=20,
+    billing_unit="per_generation", credit_rate=1,
     required_inputs=["text"],
     default_style_id=None,
     implementation_status="coming_soon",
-    status_note="参考截图里这个模式本身也标注'开发中'，不是已上线功能，和我们一样处于规划阶段。",
+    status_note="规划中，当前未开放。",
 ))

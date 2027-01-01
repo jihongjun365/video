@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 type Package = { package_id: string; name: string; credits: number; amount_cents: number };
 
@@ -16,32 +17,33 @@ export default function PackagesPanel({
   const [paying, setPaying] = useState<string | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
   const [redeemMsg, setRedeemMsg] = useState<string | null>(null);
+  const [redeemHint, setRedeemHint] = useState("");
 
   useEffect(() => {
-    fetch("/api/packages")
-      .then((r) => r.json())
-      .then((data) => setPackages(data.packages || []));
+    apiFetch("/api/packages")
+      .then((data) => setPackages(data.packages || []))
+      .catch(() => setPackages([]));
+    // 兑换规则（每人上限等）由运营在管理端配置，这里只做提示
+    apiFetch<{ hint: string }>("/api/redeem/rules")
+      .then((data) => setRedeemHint(data.hint || ""))
+      .catch(() => {});
   }, []);
 
   async function handleBuy(packageId: string) {
     setPaying(packageId);
     try {
-      const orderRes = await fetch("/api/orders", {
+      const order = await apiFetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ package_id: packageId }),
       });
-      const order = await orderRes.json();
-      if (!orderRes.ok) throw new Error(order.detail || "下单失败");
 
       // 【仅开发/测试环境】直接调用mock_pay模拟支付成功，正式上线需要替换成真实的
       // 支付宝/微信支付扫码流程，见 backend/app/payment.py 的说明
-      const payRes = await fetch(`/api/orders/${order.order_id}/mock_pay`, {
+      const payData = await apiFetch(`/api/orders/${order.order_id}/mock_pay`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
-      const payData = await payRes.json();
-      if (!payRes.ok) throw new Error(payData.detail || "支付失败");
       onCreditsUpdated(payData.credits);
     } catch (e: any) {
       alert(e.message);
@@ -54,13 +56,11 @@ export default function PackagesPanel({
     if (!redeemCode.trim()) return;
     setRedeemMsg(null);
     try {
-      const res = await fetch("/api/redeem", {
+      const data = await apiFetch("/api/redeem", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ code: redeemCode.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "兑换失败");
       onCreditsUpdated(data.total_credits);
       setRedeemMsg(`兑换成功，获得 ${data.credits_added} 次额度`);
       setRedeemCode("");
@@ -93,14 +93,15 @@ export default function PackagesPanel({
               onChange={(e) => setRedeemCode(e.target.value)}
               placeholder="输入兑换码"
               style={{
-                flex: 1, padding: 8, borderRadius: 8, border: "1px solid #263140",
-                background: "var(--card-bg)", color: "var(--text)", fontSize: 13,
+                flex: 1, padding: 8, borderRadius: 8, border: "1px solid var(--line)",
+                background: "var(--card)", color: "var(--text)", fontSize: 13,
               }}
             />
             <button className="primary" style={{ width: "auto", padding: "6px 14px", fontSize: 12 }} onClick={handleRedeem}>
               兑换
             </button>
           </div>
+          {redeemHint && <p className="redeem-hint" style={{ marginTop: -6, marginBottom: 10 }}>{redeemHint}</p>}
           {redeemMsg && <p style={{ fontSize: 12, color: "var(--accent-2)", marginTop: -8, marginBottom: 10 }}>{redeemMsg}</p>}
 
           <p style={{ fontSize: 12, color: "var(--muted)", margin: "0 0 10px" }}>
@@ -111,7 +112,7 @@ export default function PackagesPanel({
               key={p.package_id}
               style={{
                 display: "flex", justifyContent: "space-between", alignItems: "center",
-                padding: "10px 0", borderBottom: "1px solid #263140",
+                padding: "10px 0", borderBottom: "1px solid var(--line)",
               }}
             >
               <span style={{ fontSize: 13 }}>

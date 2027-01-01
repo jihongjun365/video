@@ -1,0 +1,26 @@
+[tool.ruff]
+# 只做"一定能判对"的静态检查（语法错误、未定义名、未用导入/变量、导入顺序）。
+# 风格类规则（行宽、命名、docstring）刻意不开：这个仓库是多人/多轮迭代出来的，
+# 一次性重排会产生巨大的无意义 diff，掩盖真正的修改。
+target-version = "py311"
+line-length = 120
+exclude = [".versions", ".metadata", "storage", "native"]
+
+[tool.ruff.lint]
+select = [
+    "E4",  # 导入相关的 pycodestyle 错误
+    "E7",  # 语句层面的错误（如 E722 裸 except）
+    "E9",  # 运行期会直接报错的写法
+    "F",   # Pyflakes：未定义名、未用导入/变量、重复定义
+    "I",   # 导入排序
+]
+ignore = [
+    "E501",  # 行宽交给编辑器，不做强制
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试里为了让 `import app.*` 找到模块，会在 sys.path 操作之后导入，E402 属正常
+"tests/*" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"

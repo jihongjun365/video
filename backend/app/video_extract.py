@@ -172,3 +172,46 @@ def extract_from_share_text(share_text: str) -> dict:
     elif platform == "channels":
         return extract_channels(url)
     raise ValueError(f"暂不支持的平台: {platform}")
+
+
+# ---------------- P1：爆款文案结构拆解（纯本地启发式，不联网、不伪造 AI 分析） ----------------
+
+CTA_KEYWORDS = ("收藏", "关注", "评论", "私信", "领取", "点赞", "转发", "下单", "链接", "试试", "告诉我")
+
+
+def analyze_caption_structure(caption: str) -> dict:
+    """
+    把提取到的文案拆成「开场钩子 / 要点 / 行动号召」结构，供用户学习话术节奏后
+    改写为原创脚本。
+
+    【如实说明】
+    这是基于分句与关键词的确定性启发式拆解，不是 LLM 语义分析，因此明确返回
+    is_heuristic=True 与 originality_notice；不承诺"一键仿写爆款"，也不鼓励搬运原文。
+    """
+    import re
+
+    clean = (caption or "").strip()
+    if not clean:
+        return {
+            "hook": "", "points": [], "cta": "", "sentence_count": 0,
+            "is_heuristic": True,
+            "originality_notice": "文案为空，无法拆解；请仅参考结构节奏，使用自己的原创表达。",
+        }
+
+    sentences = [s.strip() for s in re.split(r"[。！？!?\n；;]+", clean) if s.strip()]
+    hook = sentences[0][:60] if sentences else clean[:60]
+    cta = ""
+    if sentences and any(k in sentences[-1] for k in CTA_KEYWORDS):
+        cta = sentences[-1][:80]
+    body = sentences[1:-1] if cta and len(sentences) > 2 else sentences[1:]
+    points = [s[:60] for s in body[:6]]
+
+    return {
+        "hook": hook,
+        "points": points,
+        "cta": cta,
+        "sentence_count": len(sentences),
+        "is_heuristic": True,
+        "originality_notice": "以上为本地规则拆解（非AI语义分析）；原视频文案版权归原作者，"
+                              "请只借鉴结构与节奏，用你自己的真实信息写原创脚本，不要直接照搬。",
+    }

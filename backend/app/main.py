@@ -1,37 +1,147 @@
 """
-FastAPI 入口 —— 提供 3 个核心接口：
-  GET  /api/styles          列出可选风格（前端渲染风格选择卡片）
-  POST /api/generate        提交生成任务（文案+风格） -> 返回 task_id
-  GET  /api/tasks/{task_id} 查询任务状态 -> running/done/failed + 视频下载地址
-  以及用户注册/登录、生成额度控制的接口（见下方 /api/auth/* ）
-  以及人像照片上传+抠图接口（见下方 /api/upload_portrait）
+FastAPI 入口 —— 只做应用装配：配置校验、日志、中间件、异常处理、静态挂载、路由注册。
+
+业务路由按产品域拆在 app/routers/ 下：
+  auth_routes   注册 / 登录 / 当前用户
+  media         人像与素材上传、分享链接内容提取
+  talking_head  真人口播一键剪辑
+  catalog       风格 / 模板 / 音色 / 创作模式 / 技能 / 脚本 / 启动数据
+  billing       套餐 / 订单 / 支付回调 / 兑换码 / 用量
+  generation    文案生成流水线（单条 / 批量）与任务查询
+  system        健康检查 / 系统状态 / 队列 / 配音自检 / 管理端统计
+登录态与管理员权限依赖在 app/deps.py。
 
 运行方式见 backend/README.md
 """
-import os
-import uuid
+import logging
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header, UploadFile, File, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .schemas import (
-    GenerateRequest, GenerateResponse, TaskStatus, ExtractRequest, ExtractResponse,
-    RegisterRequest, LoginRequest, AuthResponse, UserInfo,
-    PortraitUploadResponse,
-    CreateOrderRequest, CreateOrderResponse, AdminStats,
-    RedeemRequest, RedeemResponse,
-    SceneMediaUploadResponse,
-    ExpandSkillRequest, ExpandSkillResponse,
+from . import (
+    admin_console,
+    ai_disclosure,
+    config,
+    content_moderation,
+    db,
+    media_auth,
+    pipeline,
+    security_headers,
+    tts,
 )
-from . import pipeline, video_extract, db, auth, portrait_matting, payment, content_moderation, config, alipay_service, creation_modes, video_skills
-from .styles import list_styles
+from .deps import ADMIN_EMAILS, get_current_user, require_admin  # noqa: F401  # 兼容旧导入路径（tests / app.db 文档引用）
+from .observability import (
+    QUIET_PATHS,
+    RequestTimer,
+    get_request_id,
+    log_extra,
+    new_request_id,
+    request_id_var,
+    setup_logging,
+)
+from .routers import (
+    auth_routes,
+    billing,
+    catalog,
+    generation,
+    media,
+    system,
+    talking_head_routes,
+)
 
 config.validate_production_config()  # 生产环境配置不达标会在这里直接拒绝启动，而不是带病运行
+setup_logging()                       # 之后所有日志都带 request_id，生产默认 JSON 格式
+
+_access_logger = logging.getLogger("access")
 
 app = FastAPI(title="一句话生成口播视频 - MVP API")
 
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    """
+    给每个请求挂一个 request_id，并写一条结构化访问日志。
+
+    - 调用方（前端/网关）传了 `X-Request-ID` 就用它，方便跨服务串起来；没传就生成；
+    - 响应头一定回写 `X-Request-ID`，用户报障时把这个 ID 给我们，日志里一搜就是那一次；
+    - 健康检查/静态资源不记，避免刷屏。
+    """
+    incoming = (request.headers.get("x-request-id") or "").strip()
+    rid = incoming[:64] if incoming else new_request_id()
+    # 同时挂到 request.state：unhandled_exception_handler 由 ServerErrorMiddleware 调用，
+    # 那时本中间件已经退出、ContextVar 已复位，只能从 request 上取
+    request.state.request_id = rid
+    token = request_id_var.set(rid)
+    timer = RequestTimer()
+    try:
+        response = await call_next(request)
+    except Exception:
+        # 这里记一次带 request_id 的完整堆栈；下面的 unhandled handler 负责回 JSON 给前端
+        logging.getLogger("app.error").exception(
+            "请求处理异常 %s %s", request.method, request.url.path, extra={"request_id": rid}
+        )
+        raise
+    finally:
+        request_id_var.reset(token)
+
+    response.headers["X-Request-ID"] = rid
+    path = request.url.path
+    if not path.startswith(QUIET_PATHS):
+        _access_logger.info(
+            "%s %s -> %s", request.method, path, response.status_code,
+            extra=log_extra(request_id=rid, method=request.method, path=path,
+                            status=response.status_code, duration_ms=timer.elapsed_ms),
+        )
+    return response
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """未捕获异常也返回 JSON，避免前端 res.json() 收到纯文本 'Internal Server Error' 崩溃。
+    服务端仍打印完整堆栈，便于查日志定位真实原因。"""
+    rid = getattr(request.state, "request_id", None) or get_request_id()
+    logging.getLogger("app.error").exception(
+        "未捕获异常 %s %s [request_id=%s]", request.method, request.url.path, rid,
+        extra={"request_id": rid},
+    )
+    # 把 request_id 一起返回：用户报障时给这个 ID，运维能在日志里精确定位到这一条
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "服务器内部错误，请查看后端日志", "request_id": rid},
+        headers={"X-Request-ID": rid},
+    )
+
+
 db.init_db()
+
+# 启动自愈：上次进程被杀死/容器重启会残留 pending/running 任务，既占满队列又让用户拿不回额度
+try:
+    _reaped = db.reap_stale_tasks()
+    if _reaped["reaped"]:
+        print(f"[startup] 清理卡死任务 {_reaped['reaped']} 个，退还积分 {_reaped['refunded_credits']}", flush=True)
+except Exception as _exc:  # 清理失败不能阻塞启动
+    print(f"[startup] 卡死任务清理失败（忽略）：{_exc}", flush=True)
+
+# 启动时按保留期清理历史失败记录：只删 failed（没有任何产物），成功任务不动
+try:
+    _pruned = db.prune_history(days=config.get_history_retention_days())
+    if _pruned["task_rows"]:
+        print(
+            f"[startup] 清理 {config.get_history_retention_days()} 天前的失败任务 "
+            f"{_pruned['task_rows']} 行（含历史记录 {_pruned['generation_rows']} 行）",
+            flush=True,
+        )
+except Exception as _exc:  # 清理失败不能阻塞启动
+    print(f"[startup] 历史记录清理失败（忽略）：{_exc}", flush=True)
+
+print(
+    f"[startup] APP_ENV={config.APP_ENV} | moderation_professional="
+    f"{content_moderation.is_professional_moderation_configured()} | "
+    f"http_tts={tts.is_http_tts_configured()} | "
+    f"ai_provider_code={ai_disclosure.get_provider_code()} | db={db.DB_PATH}",
+    flush=True,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -40,325 +150,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.mount("/storage", StaticFiles(directory=pipeline.STORAGE_DIR), name="storage")
-
-
-ADMIN_EMAILS = set(os.environ.get("ADMIN_EMAILS", "").split(","))
-
-
-def get_current_user(authorization: str = Header(None)) -> dict:
+class SignedStaticFiles(StaticFiles):
     """
-    从 Authorization: Bearer <token> 头解析出当前登录用户。
-    未登录/令牌无效/过期统一返回 401，不区分具体原因，避免给攻击者提示信息。
+    /storage 下的文件必须带有效签名（见 media_auth.py），否则 403。
+    之前这里是裸 StaticFiles：谁拿到 URL 谁就能下载别人的成片。
     """
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="未登录")
-    token = authorization[len("Bearer "):]
-    payload = auth.decode_token(token)
-    if not payload:
-        raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
-    user = db.get_user_by_id(payload["user_id"])
-    if not user:
-        raise HTTPException(status_code=401, detail="用户不存在")
-    return user
+
+    async def get_response(self, path: str, scope):
+        from urllib.parse import parse_qs
+
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        sig = (query.get("sig") or [None])[0]
+        if not media_auth.verify(path, sig):
+            from starlette.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "链接无效或已过期，请重新打开该视频（签名有效期默认 6 小时）"},
+            )
+        return await super().get_response(path, scope)
 
 
-def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
-    """
-    【如实说明】管理员判断目前只是"邮箱在环境变量ADMIN_EMAILS白名单里"这种
-    最简单的方式，没有做角色权限系统(RBAC)。正式商业化运营，团队人数变多后
-    建议换成真正的角色权限管理，这里先用最小成本的方式满足"能看到数据"这个
-    当下最迫切的需求。
-    """
-    if current_user["email"] not in ADMIN_EMAILS:
-        raise HTTPException(status_code=403, detail="无权限访问")
-    return current_user
+app.mount("/storage", SignedStaticFiles(directory=pipeline.STORAGE_DIR), name="storage")
+app.add_middleware(security_headers.SecurityHeadersMiddleware)   # nosniff / XFO / Referrer / 最小 CSP
 
+# 运营管理端：独立的 Python 服务端渲染后台，与用户端前端完全分开（见 admin_console.py）
+admin_console.mount(app)
 
-@app.post("/api/auth/register", response_model=AuthResponse)
-def register(req: RegisterRequest):
-    if "@" not in req.email or len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="邮箱格式不对，或密码长度不足6位")
-    try:
-        user = db.create_user(req.email, auth.hash_password(req.password))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    token = auth.create_token(user["id"], user["email"])
-    return AuthResponse(access_token=token, email=user["email"], credits=user["credits"])
-
-
-@app.post("/api/auth/login", response_model=AuthResponse)
-def login(req: LoginRequest):
-    user = db.get_user_by_email(req.email)
-    if not user or not auth.verify_password(req.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="邮箱或密码不正确")
-    token = auth.create_token(user["id"], user["email"])
-    return AuthResponse(access_token=token, email=user["email"], credits=user["credits"])
-
-
-@app.get("/api/auth/me", response_model=UserInfo)
-def me(current_user: dict = Depends(get_current_user)):
-    return UserInfo(email=current_user["email"], credits=current_user["credits"])
-
-
-PORTRAIT_DIR = os.path.join(pipeline.STORAGE_DIR, "portraits")
-os.makedirs(PORTRAIT_DIR, exist_ok=True)
-
-
-@app.post("/api/upload_portrait", response_model=PortraitUploadResponse)
-async def upload_portrait(
-    file: UploadFile = File(...),
-    current_user: dict = Depends(get_current_user),
+# 路由注册：顺序不影响匹配（都是普通前缀路径），但保持与拆分前的分组一致，便于对照。
+for _module in (
+    auth_routes,
+    media,
+    talking_head_routes,
+    catalog,
+    billing,
+    generation,
+    system,
 ):
-    """
-    上传一张人像照片，尝试做RVM抠图。模型不可用时直接保存原图并返回
-    matting_applied=False，不阻断流程——人像抠图是"锦上添花"，不是硬依赖。
-    """
-    portrait_id = uuid.uuid4().hex[:12]
-    raw_path = os.path.join(PORTRAIT_DIR, f"{portrait_id}_raw.png")
-    content = await file.read()
-    with open(raw_path, "wb") as f:
-        f.write(content)
-
-    matted = portrait_matting.matte_portrait(raw_path)
-    matting_applied = matted is not None
-    if matted is None:
-        from PIL import Image
-        matted = Image.open(raw_path).convert("RGBA")  # 降级：直接用原图，不做抠图
-
-    final_path = os.path.join(PORTRAIT_DIR, f"{portrait_id}.png")
-    matted.save(final_path)
-
-SCENE_MEDIA_DIR = os.path.join(pipeline.STORAGE_DIR, "scene_media")
-os.makedirs(SCENE_MEDIA_DIR, exist_ok=True)
-
-
-
-@app.post("/api/upload_scene_media", response_model=SceneMediaUploadResponse)
-async def upload_scene_media(
-    file: UploadFile = File(...),
-    current_user: dict = Depends(get_current_user),
-):
-    """
-    场景素材上传（对应截图"场景素材（选填）·0/10"）—— 对应"动效解说"模式用。
-
-    【如实说明，现在只支持静态图片】截图里描述支持上传视频（单段MP4/MOV，
-    最多30秒/50MB，自动静音），本次只实现了图片上传接入渲染背景这一部分，
-    视频素材上传（含自动静音、按比例保留）没有做——这是明确的后续工作，
-    不是本次假装做了。前端目前也只应该暴露"上传照片"的入口，不要放视频
-    上传按钮误导用户，等视频支持做完再放开。
-    """
-    media_id = uuid.uuid4().hex[:12]
-    path = os.path.join(SCENE_MEDIA_DIR, f"{media_id}.png")
-    content = await file.read()
-    from PIL import Image
-    import io
-    try:
-        img = Image.open(io.BytesIO(content)).convert("RGB")
-    except Exception:
-        raise HTTPException(status_code=400, detail="文件不是有效的图片格式")
-    img.save(path)
-    return SceneMediaUploadResponse(media_id=media_id, count_uploaded=1)
-
-
-@app.get("/api/video_skills")
-def get_video_skills():
-    """
-    "视频技能"列表——对应"给AI一个说明书"的产品需求。用户选一个场景化的技能
-    （产品宣传/个人IP口播/获客引流/品牌故事），只填几个关键词，不用自己写完整文案。
-    """
-    return {"skills": video_skills.list_skills()}
-
-
-@app.post("/api/expand_skill", response_model=ExpandSkillResponse)
-async def expand_skill(req: ExpandSkillRequest, current_user: dict = Depends(get_current_user)):
-    """
-    把用户填的几个关键词，按选定技能的"说明书"扩写成完整口播文案。
-    这一步不消耗生成额度（只是文案准备阶段，真正生成视频时才扣额度）。
-    """
-    try:
-        result = await video_skills.expand_with_skill(req.skill_id, req.user_input)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return ExpandSkillResponse(**result)
-
-
-@app.get("/api/creation_modes")
-def get_creation_modes():
-    """对应截图里"选择创作方式"那一层，诚实标注每个模式的真实完成度(live/partial/coming_soon)"""
-    return {"modes": creation_modes.list_modes()}
-
-
-@app.post("/api/redeem", response_model=RedeemResponse)
-def redeem(req: RedeemRequest, current_user: dict = Depends(get_current_user)):
-    try:
-        result = db.redeem_code(req.code.strip().upper(), current_user["id"])
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    user = db.get_user_by_id(current_user["id"])
-    return RedeemResponse(credits_added=result["credits"], total_credits=user["credits"])
-
-
-@app.get("/api/packages")
-def get_packages():
-    return {"packages": payment.list_packages()}
-
-
-@app.post("/api/orders", response_model=CreateOrderResponse)
-def create_order(req: CreateOrderRequest, current_user: dict = Depends(get_current_user)):
-    try:
-        order = payment.create_order(current_user["id"], req.package_id)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    # 如果支付宝已配置（沙盒或正式均可），顺带生成真实支付链接；未配置时仅返回订单信息，
-    # 前端此时应该走 mock_pay（仅限非生产环境，见下方端点的环境判断）
-    pay_url = None
-    if alipay_service.is_configured():
-        pay_url = alipay_service.create_payment_url(
-            order_id=order["order_id"],
-            amount_yuan=order["amount_cents"] / 100,
-            subject=f"视频生成额度充值-{req.package_id}",
-        )
-    return CreateOrderResponse(**order, pay_url=pay_url)
-
-
-@app.post("/api/payment/alipay/notify")
-async def alipay_notify(request: Request):
-    """
-    支付宝异步回调地址（ALIPAY_NOTIFY_URL要指向这里）。验签通过后才会给订单加额度，
-    防止任何人伪造回调白嫖额度。这个接口在sandbox和生产环境都应该保持开启——
-    它和mock_pay不是一回事，不能混为一谈去禁用。
-    """
-    form = await request.form()
-    data = dict(form)
-    if not alipay_service.verify_callback(dict(data)):
-        raise HTTPException(status_code=400, detail="签名验证失败")
-    if data.get("trade_status") in ("TRADE_SUCCESS", "TRADE_FINISHED"):
-        db.mark_order_paid(data["out_trade_no"], provider_transaction_id=data.get("trade_no"))
-    return "success"  # 支付宝要求收到"success"字符串才会停止重试回调
-
-
-@app.post("/api/orders/{order_id}/mock_pay")
-def mock_pay_order(order_id: str, current_user: dict = Depends(get_current_user)):
-    """
-    【仅开发/测试环境可用，生产环境直接403拒绝】
-    这不再是"靠注释提醒自己记得删"，而是运行时强制检查 config.IS_PRODUCTION，
-    生产环境下这个接口即使部署上去了也无法被调用。
-    """
-    if config.IS_PRODUCTION:
-        raise HTTPException(status_code=403, detail="该接口仅限开发/测试环境使用")
-    if not payment.mock_pay(order_id):
-        raise HTTPException(status_code=400, detail="订单不存在或已处理过")
-    user = db.get_user_by_id(current_user["id"])
-    return {"ok": True, "credits": user["credits"]}
-
-
-@app.get("/api/admin/stats", response_model=AdminStats)
-def get_admin_stats(current_user: dict = Depends(require_admin)):
-    return AdminStats(**db.admin_stats())
-
-
-@app.get("/api/styles")
-def get_styles():
-    return {"styles": list_styles()}
-
-
-@app.post("/api/generate", response_model=GenerateResponse)
-async def generate(
-    req: GenerateRequest,
-    background_tasks: BackgroundTasks,
-    current_user: dict = Depends(get_current_user),
-):
-    if not req.text or not req.text.strip():
-        raise HTTPException(status_code=400, detail="文案不能为空")
-    if len(req.text) > 600:
-        raise HTTPException(status_code=400, detail="MVP版本暂限制文案长度<=600字，避免单条视频过长")
-
-    moderation = await content_moderation.moderate_text(req.text)
-    if not moderation["pass"]:
-        raise HTTPException(status_code=400, detail=f"文案未通过内容检查: {moderation['reason']}")
-
-    if not db.deduct_credit(current_user["id"]):
-        raise HTTPException(status_code=402, detail="生成额度已用完，请充值后再试")
-
-    task_id = pipeline.create_task()
-    db.record_generation_task(task_id, current_user["id"], req.text, req.style_id)
-    background_tasks.add_task(
-        pipeline.run_pipeline, task_id, req.text, req.style_id, req.voice, current_user["id"],
-        req.portrait_id, req.speech_rate, req.scene_media_ids,
-    )
-    return GenerateResponse(task_id=task_id)
-
-
-@app.get("/api/tasks/{task_id}", response_model=TaskStatus)
-def get_task(task_id: str):
-    task = pipeline.TASKS.get(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="任务不存在")
-
-    video_url = None
-    if task.get("status") == "done" and task.get("video_path"):
-        rel_path = os.path.relpath(task["video_path"], pipeline.STORAGE_DIR)
-        video_url = f"/storage/{rel_path}"
-
-    return TaskStatus(
-        task_id=task_id,
-        status=task["status"],
-        video_url=video_url,
-        error=task.get("error"),
-        qc=task.get("qc"),
-        is_real_tts=task.get("is_real_tts"),
-        content_source=task.get("content_source"),
-    )
-
-
-@app.post("/api/extract", response_model=ExtractResponse)
-def extract_video(req: ExtractRequest):
-    """
-    提取抖音/快手/视频号分享内容的文案+视频信息。
-    【如实说明】目前只实现了抖音，快手/视频号会返回 501，不是bug，
-    见 video_extract.py 文件顶部说明。这类接口依赖对方平台页面结构，
-    随时可能因平台调整而失效，失败时会返回明确的错误信息而不是假数据。
-    """
-    try:
-        result = video_extract.extract_from_share_text(req.share_text)
-        return ExtractResponse(**result)
-    except NotImplementedError as e:
-        raise HTTPException(status_code=501, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"提取失败: {e}")
-
-
-@app.get("/api/history")
-def get_history(current_user: dict = Depends(get_current_user)):
-    """
-    生成历史记录列表 —— 从 db.generation_tasks 表读取该用户的历史请求记录，
-    并检查对应的视频文件是否存在于磁盘，拼出可访问的下载地址。
-
-    【如实说明】这里只读取了最近20条（db.list_user_tasks的limit参数），
-    没有做分页。另外任务的"实时状态"（running/done/failed）来自内存的
-    pipeline.TASKS字典，如果服务重启过，之前任务的实时状态会丢失（但历史
-    记录本身因为存在SQLite里不会丢），这种情况下该条历史记录的video_url
-    仍然能按磁盘文件是否存在来判断，不受内存状态丢失影响。
-    """
-    tasks = db.list_user_tasks(current_user["id"])
-    results = []
-    for t in tasks:
-        video_path = os.path.join(pipeline.STORAGE_DIR, t["task_id"], "output.mp4")
-        video_url = None
-        if os.path.exists(video_path):
-            video_url = f"/storage/{t['task_id']}/output.mp4"
-        results.append({
-            "task_id": t["task_id"],
-            "text": t["text"],
-            "style_id": t["style_id"],
-            "created_at": t["created_at"],
-            "video_url": video_url,
-        })
-    return {"history": results}
-
-
-@app.get("/api/health")
-def health():
-    return {"ok": True}
+    app.include_router(_module.router)

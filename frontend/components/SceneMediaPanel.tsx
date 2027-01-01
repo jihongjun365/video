@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 
 export default function SceneMediaPanel({
   token,
@@ -19,13 +20,11 @@ export default function SceneMediaPanel({
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const res = await fetch("/api/upload_scene_media", {
+      const data = await apiFetch("/api/upload_scene_media", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "上传失败");
       const updated = [...mediaIds, data.media_id];
       setMediaIds(updated);
       onMediaIdsChange(updated);
